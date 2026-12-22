@@ -11,6 +11,7 @@ enum class AppScreen {
     SETTINGS,
     SELECT_VIDEOS,
     CHOOSE_ACTIONS,
+    SPLIT_FOLDERS,
     RENAME,
     EDIT_METADATA,
     PROCESSING,
@@ -47,6 +48,14 @@ enum class ItemStatus(val label: String) {
     FAILED("Failed")
 }
 
+enum class JobRunStatus {
+    IDLE,
+    RUNNING,
+    PAUSED,
+    CANCELLED,
+    FINISHED
+}
+
 data class VideoItem(
     val id: String = UUID.randomUUID().toString(),
     val uri: Uri,
@@ -56,7 +65,10 @@ data class VideoItem(
     val durationMs: Long = 0L,
     val mimeType: String = "video/mp4",
     val parentTreeUri: Uri? = null,
+    val documentId: String = "",
+    val parentDocumentId: String = "",
     val isSelected: Boolean = true,
+    val splitEnabled: Boolean = false,
     val renameEnabled: Boolean = true,
     val metadataEnabled: Boolean = true,
     val swatchIndex: Int = 0
@@ -64,16 +76,17 @@ data class VideoItem(
     val extension: String
         get() {
             val dot = displayName.lastIndexOf('.')
-            return if (dot > 0 && dot < displayName.lastIndexOf('/') ) ""
-            else if (dot > 0 && dot < displayName.length - 1) displayName.substring(dot + 1)
-            else ""
+            return if (dot > 0 && dot < displayName.length - 1) {
+                displayName.substring(dot + 1)
+            } else ""
         }
 
     val nameWithoutExtension: String
         get() {
             val dot = displayName.lastIndexOf('.')
-            return if (dot > 0 && dot < displayName.length - 1) displayName.substring(0, dot)
-            else displayName
+            return if (dot > 0 && dot < displayName.length - 1) {
+                displayName.substring(0, dot)
+            } else displayName
         }
 
     val isMp4Family: Boolean
@@ -86,6 +99,30 @@ data class VideoItem(
         }
 }
 
+data class SplitConfig(
+    val filesPerFolder: Int = 100,
+    val folderBaseName: String = "",
+    val folderStartNumberText: String = "01",
+    val folderSeparator: SeparatorOption = SeparatorOption.UNDERSCORE,
+    val resetRenamePerFolder: Boolean = true
+)
+
+data class SplitFolderRange(
+    val folderIndex: Int,
+    val folderName: String,
+    val startPosition: Int,
+    val endPosition: Int
+)
+
+data class SplitPreviewSummary(
+    val totalFiles: Int,
+    val filesPerFolder: Int,
+    val folderCount: Int,
+    val firstRange: SplitFolderRange? = null,
+    val lastRange: SplitFolderRange? = null,
+    val previewRanges: List<SplitFolderRange> = emptyList()
+)
+
 data class RenameConfig(
     val baseName: String = "",
     val startNumberText: String = "001",
@@ -97,6 +134,7 @@ data class RenamePreviewItem(
     val videoId: String,
     val originalName: String,
     val targetName: String,
+    val folderName: String? = null,
     val hasCollisionAdjustment: Boolean = false
 )
 
@@ -133,20 +171,26 @@ data class ProcessingRow(
     val currentUri: Uri,
     val originalName: String,
     val displayName: String,
+    val targetFolderName: String? = null,
     val status: ItemStatus = ItemStatus.PENDING,
     val detailMessage: String = "",
+    val didMove: Boolean = false,
     val didRename: Boolean = false,
     val didUpdateMetadata: Boolean = false,
     val metadataSkipped: Boolean = false
 )
 
 data class BatchSummary(
+    val jobId: String = "",
     val totalCount: Int,
+    val movedCount: Int = 0,
+    val foldersCreatedCount: Int = 0,
     val renamedCount: Int,
     val metadataUpdatedCount: Int,
     val skippedCount: Int,
     val failedCount: Int,
     val cancelled: Boolean,
+    val paused: Boolean = false,
     val folderUri: Uri? = null,
     val rows: List<ProcessingRow> = emptyList()
 )
@@ -162,6 +206,8 @@ data class JobHistoryRecord(
     val title: String,
     val timestampMs: Long,
     val totalCount: Int,
+    val movedCount: Int = 0,
+    val foldersCreatedCount: Int = 0,
     val renamedCount: Int,
     val metadataUpdatedCount: Int,
     val skippedCount: Int,
@@ -172,26 +218,39 @@ data class JobHistoryRecord(
     val undone: Boolean = false
 ) {
     val summaryText: String
-        get() = buildString {
-            when {
-                renamedCount > 0 && metadataUpdatedCount > 0 ->
-                    append("$totalCount videos processed")
-                renamedCount > 0 ->
-                    append("$renamedCount ${if (renamedCount == 1) "video" else "videos"} renamed")
-                metadataUpdatedCount > 0 ->
-                    append("$metadataUpdatedCount ${if (metadataUpdatedCount == 1) "video" else "videos"} updated")
-                else ->
-                    append("$totalCount ${if (totalCount == 1) "video" else "videos"} finished")
+        get() {
+            val parts = mutableListOf<String>()
+            if (movedCount > 0) {
+                parts.add("$movedCount split into $foldersCreatedCount ${if (foldersCreatedCount == 1) "folder" else "folders"}")
             }
+            if (renamedCount > 0) {
+                parts.add("$renamedCount renamed")
+            }
+            if (metadataUpdatedCount > 0) {
+                parts.add("$metadataUpdatedCount tagged")
+            }
+            return if (parts.isNotEmpty()) parts.joinToString(" • ")
+            else "$totalCount ${if (totalCount == 1) "video" else "videos"} finished"
         }
 }
+
+data class UnfinishedJobSummary(
+    val jobId: String,
+    val folderLabel: String,
+    val totalCount: Int,
+    val completedCount: Int,
+    val pendingCount: Int,
+    val status: JobRunStatus,
+    val updatedAtMs: Long
+)
 
 data class AppPreferences(
     val darkTheme: Boolean = false,
     val onboardingCompleted: Boolean = false,
     val defaultSeparator: SeparatorOption = SeparatorOption.UNDERSCORE,
     val defaultPadding: String = "001",
-    val defaultStripSourceMetadata: Boolean = true
+    val defaultStripSourceMetadata: Boolean = true,
+    val fastListMode: Boolean = true
 )
 
 data class StorageInfo(

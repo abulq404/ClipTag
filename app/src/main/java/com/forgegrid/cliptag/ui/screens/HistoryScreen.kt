@@ -18,8 +18,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -171,7 +171,7 @@ fun HistoryScreen(
                                             horizontalArrangement = Arrangement.Center
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Undo,
+                                                imageVector = Icons.AutoMirrored.Rounded.Undo,
                                                 contentDescription = null,
                                                 tint = ClipTagTokens.colors.infoPillText,
                                                 modifier = Modifier.size(18.dp)

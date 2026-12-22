@@ -18,12 +18,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,15 +40,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.forgegrid.cliptag.data.JobHistoryRecord
+import com.forgegrid.cliptag.data.UnfinishedJobSummary
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.SectionHeader
 import com.forgegrid.cliptag.ui.components.SwatchPlayBadge
 import com.forgegrid.cliptag.ui.theme.ClipTagIndigo
+import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 
 @Composable
 fun HomeScreen(
     recentJobs: List<JobHistoryRecord>,
+    unfinishedJob: UnfinishedJobSummary?,
     onSelectVideosClick: () -> Unit,
+    onSplitFoldersClick: () -> Unit,
+    onResumeJobClick: () -> Unit,
+    onDismissUnfinishedClick: () -> Unit,
     onViewAllHistoryClick: () -> Unit
 ) {
     Box(
@@ -69,7 +79,77 @@ fun HomeScreen(
                 )
             }
 
-            // Prominent Indigo Hero Card (matches attached mockup)
+            // Resume unfinished job card (visible when a paused/killed job checkpoint exists)
+            if (unfinishedJob != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = ClipTagTokens.colors.amber.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_resume_job_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Resume unfinished job",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = "${unfinishedJob.folderLabel} • ${unfinishedJob.completedCount} of ${unfinishedJob.totalCount} done",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = onResumeJobClick,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ClipTagTokens.colors.amber,
+                                        contentColor = ClipTagTokens.colors.onAmber
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("home_resume_job_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Resume (${unfinishedJob.pendingCount})", fontWeight = FontWeight.Bold)
+                                }
+                                TextButton(
+                                    onClick = onDismissUnfinishedClick,
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Discard", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Prominent Indigo Hero Card
             item {
                 Box(
                     modifier = Modifier
@@ -114,8 +194,52 @@ fun HomeScreen(
                 }
             }
 
+            // Dedicated quick-launch card for Zero-Copy Auto Folder Split
             item {
-                Spacer(modifier = Modifier.height(4.dp))
+                ClipTagCard(
+                    cornerRadius = 18.dp,
+                    onClick = onSplitFoldersClick,
+                    modifier = Modifier.testTag("home_split_folders_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ClipTagTokens.colors.infoPillBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderCopy,
+                                contentDescription = null,
+                                tint = ClipTagTokens.colors.infoPillText,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Split into folders",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Zero-copy organizer for 3,000+ videos",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(2.dp))
                 SectionHeader(
                     title = stringResource(R.string.recent_jobs),
                     actionText = if (recentJobs.size > 3) "See all" else null,
@@ -129,7 +253,7 @@ fun HomeScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 32.dp, horizontal = 20.dp),
+                                .padding(vertical = 28.dp, horizontal = 20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -137,7 +261,7 @@ fun HomeScreen(
                                 imageVector = Icons.Rounded.VideoLibrary,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             )
                             Text(
                                 text = "No recent jobs yet",
@@ -145,7 +269,7 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Tap + Select videos above to rename and tag clips in place with zero duplicate copies.",
+                                text = "Tap + Select videos or Split into folders to organize clips in place with zero duplicate copies.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -154,50 +278,42 @@ fun HomeScreen(
                 }
             } else {
                 items(recentJobs.take(5), key = { it.id }) { job ->
-                    RecentJobCard(job = job, onClick = onViewAllHistoryClick)
+                    ClipTagCard(
+                        cornerRadius = 18.dp,
+                        onClick = onViewAllHistoryClick,
+                        modifier = Modifier.testTag("recent_job_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SwatchPlayBadge(swatchIndex = job.swatchIndex, size = 48.dp, cornerRadius = 12.dp)
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = job.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (job.undone) "${job.summaryText} (Undone)" else job.summaryText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
-        }
-    }
-}
-
-@Composable
-private fun RecentJobCard(
-    job: JobHistoryRecord,
-    onClick: () -> Unit
-) {
-    ClipTagCard(
-        cornerRadius = 18.dp,
-        onClick = onClick,
-        modifier = Modifier.testTag("recent_job_card")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SwatchPlayBadge(swatchIndex = job.swatchIndex, size = 48.dp, cornerRadius = 12.dp)
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = job.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (job.undone) "${job.summaryText} (Undone)" else job.summaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }

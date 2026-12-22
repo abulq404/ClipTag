@@ -10,19 +10,36 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Handles SAF folder listing, multi-video picking, persistable URI permissions,
- * and on-demand metadata inspection.
+ * Fast single-pass SAF scanner optimized for 3,000+ videos.
+ * - Uses `ContentResolver.query()` ONCE with a slim projection (never `DocumentFile.listFiles()`!).
+ * - Skips subdirectories, 0-byte files, `.nomedia`, `.pending-*`, and `.trashed-*` system temp files.
+ * - Builds an O(1) `HashSet<String>` of existing names for collision checks.
  */
 class ClipTagRepository(private val context: Context) {
 
-    private val videoExtensions = setOf("mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "wmv", "flv")
+    data class FolderScanResult(
+        val videos: List<VideoItem>,
+        val existingNames: HashSet<String>,
+        val skippedJunkCount: Int
+    )
+
+    private val videoExtensions = setOf(
+        "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "flv", "ts", "wmv", "mpg", "mpeg", "m2ts"
+    )
+
+    private fun isJunkFileName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower == ".nomedia" ||
+            lower.startsWith(".pending-") ||
+            lower.startsWith(".trashed-") ||
+            lower.startsWith(".cliptag_tmp_")
+    }
 
     fun takePersistablePermission(uri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         try {
             context.contentResolver.takePersistableUriPermission(uri, flags)
         } catch (_: SecurityException) {
-            // Fallback: try read-only persistable grant if provider doesn't allow write
             try {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
@@ -34,10 +51,11 @@ class ClipTagRepository(private val context: Context) {
         }
     }
 
-    suspend fun loadVideosFromTree(treeUri: Uri): Pair<List<VideoItem>, Set<String>> =
+    suspend fun loadVideosFromTree(treeUri: Uri): FolderScanResult =
         withContext(Dispatchers.IO) {
-            val items = mutableListOf<VideoItem>()
-            val allNames = mutableSetOf<String>()
+            val items = ArrayList<VideoItem>(512)
+            val allNames = HashSet<String>(512)
+            var skippedJunk = 0
             try {
                 val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
@@ -57,11 +75,22 @@ class ClipTagRepository(private val context: Context) {
                         val size = if (!cursor.isNull(3)) cursor.getLong(3) else 0L
                         val modified = if (!cursor.isNull(4)) cursor.getLong(4) else 0L
 
+                        // Never recurse into or move output subfolders
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+
+                        // Skip junk / system temp / zero-byte files cleanly
+                        if (isJunkFileName(name) || size <= 0L) {
+                            skippedJunk++
+                            continue
+                        }
+
                         allNames.add(name)
 
                         val ext = name.substringAfterLast('.', "").lowercase()
-                        val isVideo = mime.startsWith("video/", ignoreCase = true) || ext in videoExtensions
+                        val isVideo = mime.startsWith("video/", ignoreCase = true) ||
+                            mime == "application/octet-stream" && ext in videoExtensions ||
+                            mime.isBlank() && ext in videoExtensions ||
+                            ext in videoExtensions
                         if (!isVideo) continue
 
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
@@ -73,7 +102,10 @@ class ClipTagRepository(private val context: Context) {
                                 lastModifiedMs = modified,
                                 mimeType = if (mime.isNotBlank()) mime else "video/$ext",
                                 parentTreeUri = treeUri,
+                                documentId = docId,
+                                parentDocumentId = rootDocId,
                                 isSelected = true,
+                                splitEnabled = false,
                                 renameEnabled = true,
                                 metadataEnabled = true,
                                 swatchIndex = index % 6
@@ -83,14 +115,15 @@ class ClipTagRepository(private val context: Context) {
                     }
                 }
             } catch (_: Exception) {
-                // Safe empty return on inaccessible tree
+                // Safe empty return on revoked/inaccessible folder
             }
             items.sortBy { it.displayName.lowercase() }
-            Pair(items, allNames)
+            FolderScanResult(items, allNames, skippedJunk)
         }
 
-    suspend fun loadVideosFromUris(uris: List<Uri>): List<VideoItem> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<VideoItem>()
+    suspend fun loadVideosFromUris(uris: List<Uri>): Pair<List<VideoItem>, Int> = withContext(Dispatchers.IO) {
+        val items = ArrayList<VideoItem>(uris.size)
+        var skippedJunk = 0
         uris.forEachIndexed { index, uri ->
             takePersistablePermission(uri)
             var name = "video_${index + 1}.mp4"
@@ -116,7 +149,6 @@ class ClipTagRepository(private val context: Context) {
                     }
                 }
             } catch (_: Exception) {
-                // Try simpler query
                 try {
                     context.contentResolver.query(
                         uri,
@@ -134,6 +166,17 @@ class ClipTagRepository(private val context: Context) {
                 }
             }
 
+            if (isJunkFileName(name) || size <= 0L && uri.scheme != "content") {
+                skippedJunk++
+                return@forEachIndexed
+            }
+
+            val docId = try {
+                if (DocumentsContract.isDocumentUri(context, uri)) DocumentsContract.getDocumentId(uri) else ""
+            } catch (_: Exception) {
+                ""
+            }
+
             items.add(
                 VideoItem(
                     uri = uri,
@@ -142,14 +185,17 @@ class ClipTagRepository(private val context: Context) {
                     lastModifiedMs = modified,
                     mimeType = mime,
                     parentTreeUri = null,
+                    documentId = docId,
+                    parentDocumentId = "",
                     isSelected = true,
+                    splitEnabled = false,
                     renameEnabled = true,
                     metadataEnabled = true,
                     swatchIndex = index % 6
                 )
             )
         }
-        items
+        Pair(items, skippedJunk)
     }
 
     suspend fun inspectVideo(item: VideoItem): VideoTechnicalInfo = withContext(Dispatchers.IO) {

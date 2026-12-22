@@ -19,9 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -55,10 +55,13 @@ import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 @Composable
 fun ChooseActionsScreen(
     selectedVideos: List<VideoItem>,
+    splitCount: Int,
     renameCount: Int,
     metadataCount: Int,
+    fastListMode: Boolean,
     currentSort: SortOption,
     onBack: () -> Unit,
+    onToggleSplit: (String) -> Unit,
     onToggleRename: (String) -> Unit,
     onToggleMetadata: (String) -> Unit,
     onMoveUp: (String) -> Unit,
@@ -90,7 +93,7 @@ fun ChooseActionsScreen(
                             modifier = Modifier.testTag("sort_menu_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Sort,
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
                                 contentDescription = "Sort videos",
                                 tint = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.size(24.dp)
@@ -119,32 +122,39 @@ fun ChooseActionsScreen(
                 }
             )
 
-            // Right-aligned column headers matching mockup: Rename | Metadata
+            // Right-aligned column headers: Split | Rename | Tag
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                    .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Tap video to inspect tags",
+                    text = "Tap video to inspect",
                     style = MaterialTheme.typography.labelSmall,
                     color = ClipTagTokens.colors.textMuted,
                     modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Split",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(48.dp)
                 )
                 Text(
                     text = "Rename",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.width(54.dp)
+                    modifier = Modifier.width(48.dp)
                 )
                 Text(
-                    text = "Metadata",
+                    text = "Tag",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.width(62.dp)
+                    modifier = Modifier.width(48.dp)
                 )
             }
 
@@ -152,14 +162,16 @@ fun ChooseActionsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 itemsIndexed(selectedVideos, key = { _, it -> it.id }) { index, item ->
                     ActionVideoRow(
                         item = item,
+                        loadThumbnails = !fastListMode,
                         canMoveUp = index > 0,
                         canMoveDown = index < selectedVideos.lastIndex,
+                        onToggleSplit = { onToggleSplit(item.id) },
                         onToggleRename = { onToggleRename(item.id) },
                         onToggleMetadata = { onToggleMetadata(item.id) },
                         onMoveUp = { onMoveUp(item.id) },
@@ -171,13 +183,14 @@ fun ChooseActionsScreen(
 
             BottomActionContainer {
                 Text(
-                    text = "$renameCount to rename, $metadataCount to tag",
+                    text = "$splitCount to split, $renameCount to rename, $metadataCount to tag",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
                 val ctaText = when {
+                    splitCount > 0 -> "Set up folders"
                     renameCount > 0 -> "Set up rename"
                     metadataCount > 0 -> "Edit metadata"
                     else -> "Choose an action"
@@ -185,7 +198,7 @@ fun ChooseActionsScreen(
                 ClipTagPrimaryButton(
                     text = ctaText,
                     onClick = onContinue,
-                    enabled = renameCount > 0 || metadataCount > 0,
+                    enabled = splitCount > 0 || renameCount > 0 || metadataCount > 0,
                     testTag = "actions_continue_button"
                 )
             }
@@ -196,8 +209,10 @@ fun ChooseActionsScreen(
 @Composable
 private fun ActionVideoRow(
     item: VideoItem,
+    loadThumbnails: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
+    onToggleSplit: () -> Unit,
     onToggleRename: () -> Unit,
     onToggleMetadata: () -> Unit,
     onMoveUp: () -> Unit,
@@ -208,14 +223,13 @@ private fun ActionVideoRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Compact vertical reorder controls (still reserve readable hit targets)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(enabled = canMoveUp, onClick = onMoveUp),
                     contentAlignment = Alignment.Center
@@ -230,7 +244,7 @@ private fun ActionVideoRow(
                 }
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(enabled = canMoveDown, onClick = onMoveDown),
                     contentAlignment = Alignment.Center
@@ -245,7 +259,6 @@ private fun ActionVideoRow(
                 }
             }
 
-            // Thumbnail + name (tap to inspect metadata)
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -258,10 +271,11 @@ private fun ActionVideoRow(
                     uri = item.uri,
                     swatchIndex = item.swatchIndex,
                     cornerRadius = 10.dp,
-                    playIconSize = 20.dp,
-                    modifier = Modifier.size(46.dp)
+                    playIconSize = 18.dp,
+                    loadThumbnails = loadThumbnails,
+                    modifier = Modifier.size(40.dp)
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.displayName,
@@ -270,37 +284,35 @@ private fun ActionVideoRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = StorageHelper.formatBytes(item.sizeBytes),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (!item.isMp4Family) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Rename only",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ClipTagTokens.colors.warning
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = if (item.isMp4Family) StorageHelper.formatBytes(item.sizeBytes)
+                        else "${StorageHelper.formatBytes(item.sizeBytes)} • No tag",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (item.isMp4Family) MaterialTheme.colorScheme.onSurfaceVariant else ClipTagTokens.colors.warning,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
             ClipTagCheckbox(
+                checked = item.splitEnabled,
+                onCheckedChange = onToggleSplit,
+                contentDescription = "Toggle split for ${item.displayName}",
+                visualSize = 21.dp
+            )
+            ClipTagCheckbox(
                 checked = item.renameEnabled,
                 onCheckedChange = onToggleRename,
                 contentDescription = "Toggle rename for ${item.displayName}",
-                visualSize = 22.dp
+                visualSize = 21.dp
             )
-            Spacer(modifier = Modifier.width(6.dp))
             ClipTagCheckbox(
                 checked = item.metadataEnabled,
                 onCheckedChange = onToggleMetadata,
                 contentDescription = "Toggle metadata for ${item.displayName}",
-                visualSize = 22.dp
+                visualSize = 21.dp
             )
         }
     }

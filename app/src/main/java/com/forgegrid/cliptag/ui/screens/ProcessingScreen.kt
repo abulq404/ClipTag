@@ -40,14 +40,19 @@ import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 @Composable
 fun ProcessingScreen(
     rows: List<ProcessingRow>,
+    totalCount: Int,
     doneCount: Int,
     progressFraction: Float,
+    currentActionLabel: String,
+    pauseRequested: Boolean,
     cancelRequested: Boolean,
+    onBack: () -> Unit,
+    onPause: () -> Unit,
     onCancel: () -> Unit
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progressFraction.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 320),
+        animationSpec = tween(durationMillis = 280),
         label = "ring_progress"
     )
     val percent = (animatedProgress * 100f).toInt()
@@ -65,16 +70,16 @@ fun ProcessingScreen(
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
         ) {
-            ClipTagTopBar(title = "Processing", onBack = onCancel)
+            ClipTagTopBar(title = "Processing", onBack = onBack)
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 18.dp, bottom = 20.dp),
+                    .padding(top = 14.dp, bottom = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
-                    modifier = Modifier.size(172.dp),
+                    modifier = Modifier.size(168.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -101,18 +106,24 @@ fun ProcessingScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = "$doneCount of ${rows.size} ${if (rows.size == 1) "video" else "videos"} done",
+                    text = "$doneCount of $totalCount ${if (totalCount == 1) "video" else "videos"} done",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (cancelRequested) "Stopping after the current file finishes..."
-                    else "Updating 1 file at a time in place",
+                    text = when {
+                        cancelRequested -> "Cancelling safely after current file..."
+                        pauseRequested -> "Pausing safely after current file..."
+                        currentActionLabel.isNotBlank() -> currentActionLabel
+                        else -> "Running in background — safe to lock screen"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = ClipTagTokens.colors.textMuted
+                    color = ClipTagTokens.colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -135,7 +146,7 @@ fun ProcessingScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -151,7 +162,7 @@ fun ProcessingScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (row.detailMessage.isNotBlank() && row.status != ItemStatus.WORKING) {
+                                if (row.detailMessage.isNotBlank()) {
                                     Text(
                                         text = row.detailMessage,
                                         style = MaterialTheme.typography.bodySmall,
@@ -172,13 +183,27 @@ fun ProcessingScreen(
             }
 
             BottomActionContainer {
-                ClipTagSecondaryButton(
-                    text = if (cancelRequested) "Stopping..." else "Cancel",
-                    onClick = onCancel,
-                    enabled = !cancelRequested,
-                    textColor = MaterialTheme.colorScheme.onSurface,
-                    testTag = "processing_cancel_button"
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ClipTagSecondaryButton(
+                        text = if (pauseRequested) "Pausing..." else "Pause",
+                        onClick = onPause,
+                        enabled = !pauseRequested && !cancelRequested,
+                        textColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                        testTag = "processing_pause_button"
+                    )
+                    ClipTagSecondaryButton(
+                        text = if (cancelRequested) "Stopping..." else "Cancel",
+                        onClick = onCancel,
+                        enabled = !cancelRequested,
+                        textColor = ClipTagTokens.colors.error,
+                        modifier = Modifier.weight(1f),
+                        testTag = "processing_cancel_button"
+                    )
+                }
             }
         }
     }

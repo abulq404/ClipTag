@@ -8,30 +8,41 @@ import com.forgegrid.cliptag.data.AppPreferences
 import com.forgegrid.cliptag.data.AppScreen
 import com.forgegrid.cliptag.data.BatchSummary
 import com.forgegrid.cliptag.data.BottomTab
+import com.forgegrid.cliptag.data.CheckpointDatabase
 import com.forgegrid.cliptag.data.ClipTagRepository
+import com.forgegrid.cliptag.data.CrashLogManager
 import com.forgegrid.cliptag.data.HistoryStore
+import com.forgegrid.cliptag.data.ItemStatus
 import com.forgegrid.cliptag.data.JobHistoryRecord
+import com.forgegrid.cliptag.data.JobRunStatus
 import com.forgegrid.cliptag.data.PreferencesManager
 import com.forgegrid.cliptag.data.ProcessingRow
 import com.forgegrid.cliptag.data.RenameConfig
 import com.forgegrid.cliptag.data.RenamePreviewItem
 import com.forgegrid.cliptag.data.SeparatorOption
 import com.forgegrid.cliptag.data.SortOption
+import com.forgegrid.cliptag.data.SplitConfig
+import com.forgegrid.cliptag.data.SplitPreviewSummary
 import com.forgegrid.cliptag.data.StorageInfo
+import com.forgegrid.cliptag.data.UnfinishedJobSummary
 import com.forgegrid.cliptag.data.VideoItem
 import com.forgegrid.cliptag.data.VideoMetadataInput
 import com.forgegrid.cliptag.data.VideoTechnicalInfo
 import com.forgegrid.cliptag.engine.processor.BatchProcessor
 import com.forgegrid.cliptag.engine.processor.StorageHelper
 import com.forgegrid.cliptag.engine.rename.RenameEngine
+import com.forgegrid.cliptag.engine.split.SplitEngine
+import com.forgegrid.cliptag.service.BatchJobBus
+import com.forgegrid.cliptag.service.BatchProcessingService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 data class ClipTagUiState(
     val currentScreen: AppScreen = AppScreen.SPLASH,
@@ -39,50 +50,55 @@ data class ClipTagUiState(
     val preferences: AppPreferences = AppPreferences(),
     val allLoadedVideos: List<VideoItem> = emptyList(),
     val existingFolderNames: Set<String> = emptySet(),
+    val skippedJunkCount: Int = 0,
     val currentFolderUri: Uri? = null,
     val currentFolderLabel: String = "Selected Videos",
     val sortOption: SortOption = SortOption.CUSTOM,
+    val fastListMode: Boolean = false,
+    val splitConfig: SplitConfig = SplitConfig(),
+    val splitPreview: SplitPreviewSummary = SplitPreviewSummary(0, 100, 0),
     val renameConfig: RenameConfig = RenameConfig(),
     val renamePreview: List<RenamePreviewItem> = emptyList(),
     val perVideoMetadataMode: Boolean = false,
     val activeMetadataVideoId: String? = null,
-    val batchMetadata: VideoMetadataInput = VideoMetadataInput(
-        date = LocalDate.now().toString()
-    ),
+    val batchMetadata: VideoMetadataInput = VideoMetadataInput(date = LocalDate.now().toString()),
     val perVideoMetadata: Map<String, VideoMetadataInput> = emptyMap(),
     val processingRows: List<ProcessingRow> = emptyList(),
+    val totalProcessingCount: Int = 0,
+    val doneProcessingCount: Int = 0,
+    val currentActionLabel: String = "",
+    val isPauseRequested: Boolean = false,
     val isCancelRequested: Boolean = false,
     val isProcessing: Boolean = false,
     val batchSummary: BatchSummary? = null,
+    val unfinishedJob: UnfinishedJobSummary? = null,
     val history: List<JobHistoryRecord> = emptyList(),
     val storageInfo: StorageInfo = StorageInfo(0L, 0L),
+    val hasCrashLog: Boolean = false,
     val inspectedVideo: VideoTechnicalInfo? = null,
     val isInspecting: Boolean = false,
     val showInspectorSheet: Boolean = false,
     val statusMessage: String? = null,
-    val isLoadingPicker: Boolean = false
+    val isLoadingPicker: Boolean = false,
+    val launchedSplitShortcut: Boolean = false
 ) {
     val selectedVideos: List<VideoItem> get() = allLoadedVideos.filter { it.isSelected }
+    val splitCount: Int get() = selectedVideos.count { it.splitEnabled }
     val renameCount: Int get() = selectedVideos.count { it.renameEnabled }
     val metadataCount: Int get() = selectedVideos.count { it.metadataEnabled }
-    val doneProcessingCount: Int
-        get() = processingRows.count {
-            it.status == com.forgegrid.cliptag.data.ItemStatus.DONE ||
-                it.status == com.forgegrid.cliptag.data.ItemStatus.SKIPPED ||
-                it.status == com.forgegrid.cliptag.data.ItemStatus.FAILED
-        }
     val progressFraction: Float
-        get() = if (processingRows.isEmpty()) 0f
-        else doneProcessingCount.toFloat() / processingRows.size.toFloat()
+        get() = if (totalProcessingCount <= 0) 0f
+        else (doneProcessingCount.toFloat() / totalProcessingCount.toFloat()).coerceIn(0f, 1f)
 }
 
 class ClipTagViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = ClipTagRepository(application.applicationContext)
-    private val preferencesManager = PreferencesManager(application.applicationContext)
-    private val historyStore = HistoryStore(application.applicationContext)
-    private val batchProcessor = BatchProcessor(application.applicationContext)
-    private val cancelFlag = AtomicBoolean(false)
+    private val appContext = application.applicationContext
+    private val repository = ClipTagRepository(appContext)
+    private val preferencesManager = PreferencesManager(appContext)
+    private val historyStore = HistoryStore(appContext)
+    private val checkpointDb = CheckpointDatabase(appContext)
+    private val batchProcessor = BatchProcessor(appContext)
 
     private val initialPrefs = preferencesManager.load()
     private val _uiState = MutableStateFlow(
@@ -90,6 +106,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
             currentScreen = if (initialPrefs.onboardingCompleted) AppScreen.HOME else AppScreen.SPLASH,
             activeTab = BottomTab.HOME,
             preferences = initialPrefs,
+            fastListMode = initialPrefs.fastListMode,
             renameConfig = RenameConfig(
                 baseName = "",
                 startNumberText = initialPrefs.defaultPadding,
@@ -100,10 +117,72 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 stripSourceMetadata = initialPrefs.defaultStripSourceMetadata
             ),
             history = historyStore.loadAll(),
-            storageInfo = StorageHelper.getStorageInfo()
+            unfinishedJob = checkpointDb.getUnfinishedJobSummary(),
+            storageInfo = StorageHelper.getStorageInfo(),
+            hasCrashLog = CrashLogManager.hasLog(appContext)
         )
     )
     val uiState: StateFlow<ClipTagUiState> = _uiState.asStateFlow()
+
+    init {
+        observeBatchServiceBus()
+    }
+
+    private fun observeBatchServiceBus() {
+        viewModelScope.launch {
+            BatchJobBus.snapshot.collect { snap ->
+                if (snap.status == JobRunStatus.IDLE) return@collect
+                when (snap.status) {
+                    JobRunStatus.RUNNING -> {
+                        _uiState.update {
+                            it.copy(
+                                isProcessing = true,
+                                totalProcessingCount = snap.totalCount,
+                                doneProcessingCount = snap.doneCount,
+                                currentActionLabel = snap.currentActionLabel,
+                                processingRows = snap.visibleRows,
+                                isPauseRequested = snap.pauseRequested,
+                                isCancelRequested = snap.cancelRequested
+                            )
+                        }
+                    }
+                    JobRunStatus.PAUSED -> {
+                        _uiState.update {
+                            it.copy(
+                                isProcessing = false,
+                                isPauseRequested = false,
+                                isCancelRequested = false,
+                                unfinishedJob = checkpointDb.getUnfinishedJobSummary(),
+                                currentScreen = AppScreen.HOME,
+                                activeTab = BottomTab.HOME,
+                                statusMessage = "Job paused — tap Resume anytime"
+                            )
+                        }
+                    }
+                    JobRunStatus.CANCELLED, JobRunStatus.FINISHED -> {
+                        val refreshedHistory = historyStore.loadAll()
+                        val unfinished = checkpointDb.getUnfinishedJobSummary()
+                        _uiState.update {
+                            it.copy(
+                                isProcessing = false,
+                                isPauseRequested = false,
+                                isCancelRequested = false,
+                                totalProcessingCount = snap.totalCount,
+                                doneProcessingCount = snap.doneCount,
+                                processingRows = snap.visibleRows,
+                                batchSummary = snap.summary,
+                                history = refreshedHistory,
+                                unfinishedJob = unfinished,
+                                storageInfo = StorageHelper.getStorageInfo(),
+                                currentScreen = if (snap.summary != null) AppScreen.FINISHED else AppScreen.HOME
+                            )
+                        }
+                    }
+                    JobRunStatus.IDLE -> Unit
+                }
+            }
+        }
+    }
 
     fun completeSplash() {
         preferencesManager.setOnboardingCompleted(true)
@@ -121,13 +200,20 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 activeTab = tab,
                 currentScreen = tab.screen,
-                storageInfo = if (tab == BottomTab.SETTINGS) StorageHelper.getStorageInfo() else it.storageInfo
+                storageInfo = if (tab == BottomTab.SETTINGS) StorageHelper.getStorageInfo() else it.storageInfo,
+                hasCrashLog = if (tab == BottomTab.SETTINGS) CrashLogManager.hasLog(appContext) else it.hasCrashLog,
+                unfinishedJob = if (tab == BottomTab.HOME) checkpointDb.getUnfinishedJobSummary() else it.unfinishedJob
             )
         }
     }
 
-    fun openSelectVideos() {
-        _uiState.update { it.copy(currentScreen = AppScreen.SELECT_VIDEOS) }
+    fun openSelectVideos(enableSplitPreset: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.SELECT_VIDEOS,
+                launchedSplitShortcut = enableSplitPreset
+            )
+        }
     }
 
     fun navigateBack() {
@@ -139,14 +225,16 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
             AppScreen.CHOOSE_ACTIONS -> {
                 if (state.allLoadedVideos.isNotEmpty()) AppScreen.SELECT_VIDEOS else state.activeTab.screen
             }
-            AppScreen.RENAME -> AppScreen.CHOOSE_ACTIONS
-            AppScreen.EDIT_METADATA -> {
-                if (state.renameCount > 0) AppScreen.RENAME else AppScreen.CHOOSE_ACTIONS
+            AppScreen.SPLIT_FOLDERS -> AppScreen.CHOOSE_ACTIONS
+            AppScreen.RENAME -> if (state.splitCount > 0) AppScreen.SPLIT_FOLDERS else AppScreen.CHOOSE_ACTIONS
+            AppScreen.EDIT_METADATA -> when {
+                state.renameCount > 0 -> AppScreen.RENAME
+                state.splitCount > 0 -> AppScreen.SPLIT_FOLDERS
+                else -> AppScreen.CHOOSE_ACTIONS
             }
             AppScreen.PROCESSING -> {
-                // Request safe cancel rather than abandoning mid-file
-                requestCancelProcessing()
-                AppScreen.PROCESSING
+                // Keep foreground job running safely when user navigates back to Home!
+                AppScreen.HOME
             }
             AppScreen.FINISHED -> AppScreen.HOME
         }
@@ -159,11 +247,14 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun backToHome() {
+        BatchJobBus.reset()
         _uiState.update {
             it.copy(
                 currentScreen = AppScreen.HOME,
                 activeTab = BottomTab.HOME,
-                storageInfo = StorageHelper.getStorageInfo()
+                storageInfo = StorageHelper.getStorageInfo(),
+                unfinishedJob = checkpointDb.getUnfinishedJobSummary(),
+                hasCrashLog = CrashLogManager.hasLog(appContext)
             )
         }
     }
@@ -172,19 +263,36 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         repository.takePersistablePermission(treeUri)
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingPicker = true) }
-            val (videos, names) = repository.loadVideosFromTree(treeUri)
+            val scan = repository.loadVideosFromTree(treeUri)
             val label = repository.resolveFolderLabel(treeUri)
+            val splitMode = _uiState.value.launchedSplitShortcut
+            val prepared = if (splitMode) {
+                scan.videos.map { it.copy(splitEnabled = true, renameEnabled = false, metadataEnabled = false) }
+            } else {
+                scan.videos
+            }
+            // Auto-enable Fast List Mode for 250+ videos to prevent slow browsing/RAM spikes
+            val useFastList = prepared.size >= 250 || _uiState.value.preferences.fastListMode
+            val skipNote = if (scan.skippedJunkCount > 0) " • Skipped ${scan.skippedJunkCount} temp/unreadable items" else ""
+
             _uiState.update { state ->
                 val updated = state.copy(
                     isLoadingPicker = false,
-                    allLoadedVideos = videos,
-                    existingFolderNames = names,
+                    allLoadedVideos = prepared,
+                    existingFolderNames = scan.existingNames,
+                    skippedJunkCount = scan.skippedJunkCount,
                     currentFolderUri = treeUri,
                     currentFolderLabel = label,
-                    currentScreen = AppScreen.SELECT_VIDEOS,
-                    statusMessage = if (videos.isEmpty()) "No videos found in this folder." else "Loaded ${videos.size} videos from $label"
+                    fastListMode = useFastList,
+                    launchedSplitShortcut = false,
+                    currentScreen = if (splitMode && prepared.isNotEmpty()) AppScreen.SPLIT_FOLDERS else AppScreen.SELECT_VIDEOS,
+                    statusMessage = if (prepared.isEmpty()) "No videos found in this folder."
+                    else "Loaded ${prepared.size} videos$skipNote"
                 )
-                updated.copy(renamePreview = computePreview(updated))
+                updated.copy(
+                    splitPreview = computeSplitPreview(updated),
+                    renamePreview = computeRenamePreview(updated)
+                )
             }
         }
     }
@@ -193,20 +301,38 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingPicker = true) }
-            val loaded = repository.loadVideosFromUris(uris)
+            val (loaded, skipped) = repository.loadVideosFromUris(uris)
             _uiState.update { state ->
-                // Merge without duplicating identical URI strings
-                val existingUris = state.allLoadedVideos.map { it.uri.toString() }.toSet()
-                val merged = state.allLoadedVideos + loaded.filter { it.uri.toString() !in existingUris }
+                val existingUris = HashSet<String>(state.allLoadedVideos.size + loaded.size)
+                state.allLoadedVideos.forEach { existingUris.add(it.uri.toString()) }
+                val merged = state.allLoadedVideos + loaded.filter { existingUris.add(it.uri.toString()) }
+                val useFastList = merged.size >= 250 || state.fastListMode
+                val skipNote = if (skipped > 0) " • Skipped $skipped temp/unreadable items" else ""
                 val updated = state.copy(
                     isLoadingPicker = false,
                     allLoadedVideos = merged,
+                    skippedJunkCount = state.skippedJunkCount + skipped,
+                    fastListMode = useFastList,
                     currentFolderLabel = if (state.currentFolderUri != null) state.currentFolderLabel else "Selected Videos",
                     currentScreen = AppScreen.SELECT_VIDEOS,
-                    statusMessage = "Added ${loaded.size} ${if (loaded.size == 1) "video" else "videos"}"
+                    statusMessage = "Added ${loaded.size} ${if (loaded.size == 1) "video" else "videos"}$skipNote"
                 )
-                updated.copy(renamePreview = computePreview(updated))
+                updated.copy(
+                    splitPreview = computeSplitPreview(updated),
+                    renamePreview = computeRenamePreview(updated)
+                )
             }
+        }
+    }
+
+    fun toggleFastListMode() {
+        _uiState.update {
+            val next = !it.fastListMode
+            preferencesManager.setFastListMode(next)
+            it.copy(
+                fastListMode = next,
+                preferences = it.preferences.copy(fastListMode = next)
+            )
         }
     }
 
@@ -216,7 +342,10 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 if (it.id == videoId) it.copy(isSelected = !it.isSelected) else it
             }
             val updated = state.copy(allLoadedVideos = list)
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
         }
     }
 
@@ -225,7 +354,10 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
             val allSelected = state.allLoadedVideos.isNotEmpty() && state.allLoadedVideos.all { it.isSelected }
             val list = state.allLoadedVideos.map { it.copy(isSelected = !allSelected) }
             val updated = state.copy(allLoadedVideos = list)
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
         }
     }
 
@@ -233,7 +365,10 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { state ->
             val list = state.allLoadedVideos.filterNot { it.id == videoId }
             val updated = state.copy(allLoadedVideos = list)
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
         }
     }
 
@@ -242,7 +377,9 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 allLoadedVideos = emptyList(),
                 existingFolderNames = emptySet(),
+                skippedJunkCount = 0,
                 currentFolderUri = null,
+                splitPreview = SplitPreviewSummary(0, it.splitConfig.filesPerFolder, 0),
                 renamePreview = emptyList(),
                 perVideoMetadata = emptyMap(),
                 statusMessage = "Queue cleared"
@@ -258,13 +395,26 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(currentScreen = AppScreen.CHOOSE_ACTIONS) }
     }
 
+    fun toggleSplitAction(videoId: String) {
+        _uiState.update { state ->
+            val list = state.allLoadedVideos.map {
+                if (it.id == videoId) it.copy(splitEnabled = !it.splitEnabled) else it
+            }
+            val updated = state.copy(allLoadedVideos = list)
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
+        }
+    }
+
     fun toggleRenameAction(videoId: String) {
         _uiState.update { state ->
             val list = state.allLoadedVideos.map {
                 if (it.id == videoId) it.copy(renameEnabled = !it.renameEnabled) else it
             }
             val updated = state.copy(allLoadedVideos = list)
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(renamePreview = computeRenamePreview(updated))
         }
     }
 
@@ -286,7 +436,10 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 list.add(idx - 1, target)
             }
             val updated = state.copy(allLoadedVideos = list, sortOption = SortOption.CUSTOM)
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
         }
     }
 
@@ -299,7 +452,10 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 list.add(idx + 1, target)
             }
             val updated = state.copy(allLoadedVideos = list, sortOption = SortOption.CUSTOM)
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
         }
     }
 
@@ -312,23 +468,34 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 SortOption.SIZE_DESC -> state.allLoadedVideos.sortedByDescending { it.sizeBytes }
             }
             val updated = state.copy(allLoadedVideos = sorted, sortOption = option)
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
         }
     }
 
     fun continueFromChooseActions() {
         val state = _uiState.value
-        val active = state.selectedVideos.filter { it.renameEnabled || it.metadataEnabled }
+        val active = state.selectedVideos.filter { it.splitEnabled || it.renameEnabled || it.metadataEnabled }
         if (active.isEmpty()) {
-            _uiState.update { it.copy(statusMessage = "Enable Rename or Metadata on at least 1 video.") }
+            _uiState.update { it.copy(statusMessage = "Enable Split, Rename, or Metadata on at least 1 video.") }
             return
         }
         when {
+            state.splitCount > 0 -> {
+                _uiState.update {
+                    it.copy(
+                        currentScreen = AppScreen.SPLIT_FOLDERS,
+                        splitPreview = computeSplitPreview(it)
+                    )
+                }
+            }
             state.renameCount > 0 -> {
                 _uiState.update {
                     it.copy(
                         currentScreen = AppScreen.RENAME,
-                        renamePreview = computePreview(it)
+                        renamePreview = computeRenamePreview(it)
                     )
                 }
             }
@@ -344,10 +511,101 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // Split configuration updaters
+    fun updateFilesPerFolder(count: Int) {
+        val safe = count.coerceAtLeast(1)
+        _uiState.update { state ->
+            val updated = state.copy(splitConfig = state.splitConfig.copy(filesPerFolder = safe))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
+        }
+    }
+
+    fun updateFolderBaseName(baseName: String) {
+        _uiState.update { state ->
+            val updated = state.copy(splitConfig = state.splitConfig.copy(folderBaseName = baseName))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
+        }
+    }
+
+    fun updateFolderStartNumber(startNumber: String) {
+        val digitsOnly = startNumber.filter { it.isDigit() }.take(6)
+        _uiState.update { state ->
+            val updated = state.copy(splitConfig = state.splitConfig.copy(folderStartNumberText = digitsOnly))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
+        }
+    }
+
+    fun updateFolderSeparator(separator: SeparatorOption) {
+        _uiState.update { state ->
+            val updated = state.copy(splitConfig = state.splitConfig.copy(folderSeparator = separator))
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
+        }
+    }
+
+    fun updateResetRenamePerFolder(reset: Boolean) {
+        _uiState.update { state ->
+            val updated = state.copy(splitConfig = state.splitConfig.copy(resetRenamePerFolder = reset))
+            updated.copy(renamePreview = computeRenamePreview(updated))
+        }
+    }
+
+    fun applyFolderPreset(baseName: String, startNumber: String, separator: SeparatorOption) {
+        _uiState.update { state ->
+            val updated = state.copy(
+                splitConfig = state.splitConfig.copy(
+                    folderBaseName = baseName,
+                    folderStartNumberText = startNumber,
+                    folderSeparator = separator
+                )
+            )
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
+        }
+    }
+
+    fun continueFromSplit() {
+        val state = _uiState.value
+        when {
+            state.renameCount > 0 -> {
+                _uiState.update {
+                    it.copy(
+                        currentScreen = AppScreen.RENAME,
+                        renamePreview = computeRenamePreview(it)
+                    )
+                }
+            }
+            state.metadataCount > 0 -> {
+                val firstMetaId = state.selectedVideos.firstOrNull { it.metadataEnabled }?.id
+                _uiState.update {
+                    it.copy(
+                        currentScreen = AppScreen.EDIT_METADATA,
+                        activeMetadataVideoId = firstMetaId
+                    )
+                }
+            }
+            else -> startBatchProcessing()
+        }
+    }
+
+    // Rename configuration updaters
     fun updateBaseName(baseName: String) {
         _uiState.update { state ->
             val updated = state.copy(renameConfig = state.renameConfig.copy(baseName = baseName))
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(renamePreview = computeRenamePreview(updated))
         }
     }
 
@@ -355,14 +613,14 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         val digitsOnly = startNumber.filter { it.isDigit() }.take(6)
         _uiState.update { state ->
             val updated = state.copy(renameConfig = state.renameConfig.copy(startNumberText = digitsOnly))
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(renamePreview = computeRenamePreview(updated))
         }
     }
 
     fun updateSeparator(separator: SeparatorOption) {
         _uiState.update { state ->
             val updated = state.copy(renameConfig = state.renameConfig.copy(separator = separator))
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(renamePreview = computeRenamePreview(updated))
         }
     }
 
@@ -381,7 +639,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                     separator = separator
                 )
             )
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(renamePreview = computeRenamePreview(updated))
         }
     }
 
@@ -455,99 +713,130 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
 
     fun startBatchProcessing() {
         val state = _uiState.value
-        val activeItems = state.selectedVideos.filter { it.renameEnabled || it.metadataEnabled }
+        val activeItems = state.selectedVideos.filter { it.splitEnabled || it.renameEnabled || it.metadataEnabled }
         if (activeItems.isEmpty() || state.isProcessing) return
 
-        val preview = computePreview(state)
-        val targetNameMap = preview.associate { it.videoId to it.targetName }
-        val syncTitle = state.renameConfig.syncTitleWithFilename
-        val usePerVideo = state.perVideoMetadataMode
+        val jobId = UUID.randomUUID().toString()
+        val folderTreeUriStr = state.currentFolderUri?.toString().orEmpty()
+        val folderLabel = state.currentFolderLabel
+        val splitCfg = state.splitConfig
+        val renameCfg = state.renameConfig
         val batchMeta = state.batchMetadata
         val perMetaMap = state.perVideoMetadata
-        val folderLabel = state.currentFolderLabel
+        val perVideoMode = state.perVideoMetadataMode
+        val existingNames = state.existingFolderNames
 
-        cancelFlag.set(false)
         _uiState.update {
             it.copy(
                 currentScreen = AppScreen.PROCESSING,
                 isProcessing = true,
+                totalProcessingCount = activeItems.size,
+                doneProcessingCount = 0,
+                currentActionLabel = "Preparing job checkpoint...",
+                isPauseRequested = false,
                 isCancelRequested = false,
                 batchSummary = null,
                 processingRows = emptyList()
             )
         }
 
+        // Write full checkpoint queue to SQLite on IO thread so ONLY jobId crosses Intent boundary!
         viewModelScope.launch {
-            val output = batchProcessor.processBatch(
-                items = activeItems,
-                targetNamesByVideoId = targetNameMap,
-                metadataForVideo = { item, newFileName ->
-                    val base = if (usePerVideo) perMetaMap[item.id] ?: batchMeta else batchMeta
-                    if (syncTitle && item.renameEnabled) {
-                        val dot = newFileName.lastIndexOf('.')
-                        val stem = if (dot > 0) newFileName.substring(0, dot) else newFileName
-                        base.copy(title = stem)
-                    } else {
-                        base
-                    }
-                },
-                shouldCancel = { cancelFlag.get() },
-                onRowUpdate = { updatedRows ->
-                    _uiState.update { it.copy(processingRows = updatedRows) }
-                }
-            )
-
-            // Save real job history record
-            val summary = output.summary
-            val record = JobHistoryRecord(
-                id = UUID.randomUUID().toString(),
-                title = folderLabel,
-                timestampMs = System.currentTimeMillis(),
-                totalCount = summary.totalCount,
-                renamedCount = summary.renamedCount,
-                metadataUpdatedCount = summary.metadataUpdatedCount,
-                skippedCount = summary.skippedCount,
-                failedCount = summary.failedCount,
-                folderLabel = folderLabel,
-                swatchIndex = (state.history.size) % 6,
-                undoEntries = output.undoEntries
-            )
-            val newHistory = listOf(record) + _uiState.value.history
-            historyStore.saveAll(newHistory)
-
-            // Update queue display names/URIs for files that finished so re-inspecting works immediately
-            val rowById = summary.rows.associateBy { it.videoId }
-            val updatedQueue = _uiState.value.allLoadedVideos.map { item ->
-                val row = rowById[item.id]
-                if (row != null) {
-                    item.copy(uri = row.currentUri, displayName = row.displayName)
-                } else {
-                    item
-                }
-            }
-
-            _uiState.update {
-                it.copy(
-                    allLoadedVideos = updatedQueue,
-                    isProcessing = false,
-                    isCancelRequested = false,
-                    batchSummary = summary,
-                    history = newHistory,
-                    storageInfo = StorageHelper.getStorageInfo(),
-                    currentScreen = AppScreen.FINISHED
+            withContext(Dispatchers.IO) {
+                val fullRenamePreview = RenameEngine.buildPreview(
+                    videos = state.allLoadedVideos,
+                    config = renameCfg,
+                    existingFolderNames = existingNames,
+                    splitConfig = if (activeItems.any { it.splitEnabled }) splitCfg else null,
+                    maxPreviewItems = Int.MAX_VALUE
                 )
+                val renameTargetMap = HashMap<String, String>(fullRenamePreview.size * 2)
+                fullRenamePreview.forEach { renameTargetMap[it.videoId] = it.targetName }
+
+                var splitSeq = 0
+                val checkpointItems = activeItems.mapIndexed { idx, item ->
+                    val folderName = if (item.splitEnabled) {
+                        val fIdx = SplitEngine.folderIndexForItem(splitSeq, splitCfg.filesPerFolder)
+                        splitSeq++
+                        SplitEngine.buildFolderName(splitCfg, fIdx)
+                    } else null
+
+                    CheckpointDatabase.CheckpointItemRow(
+                        jobId = jobId,
+                        seqIndex = idx,
+                        videoId = item.id,
+                        uriString = item.uri.toString(),
+                        documentId = item.documentId,
+                        parentDocumentId = item.parentDocumentId,
+                        originalName = item.displayName,
+                        currentName = item.displayName,
+                        sizeBytes = item.sizeBytes,
+                        mimeType = item.mimeType,
+                        splitEnabled = item.splitEnabled,
+                        renameEnabled = item.renameEnabled,
+                        metadataEnabled = item.metadataEnabled,
+                        targetFolderName = folderName,
+                        targetFileName = renameTargetMap[item.id],
+                        status = ItemStatus.PENDING,
+                        detailMessage = "",
+                        didMove = false,
+                        didRename = false,
+                        didUpdateMeta = false,
+                        metaSkipped = false
+                    )
+                }
+
+                val now = System.currentTimeMillis()
+                val jobPayload = CheckpointDatabase.JobConfigPayload(
+                    jobId = jobId,
+                    folderTreeUriString = folderTreeUriStr,
+                    folderLabel = folderLabel,
+                    status = JobRunStatus.RUNNING,
+                    totalCount = checkpointItems.size,
+                    splitConfigJson = CheckpointDatabase.Codecs.encodeSplit(splitCfg),
+                    renameConfigJson = CheckpointDatabase.Codecs.encodeRename(renameCfg),
+                    batchMetaJson = CheckpointDatabase.Codecs.encodeMetadata(batchMeta),
+                    perVideoMetaJson = CheckpointDatabase.Codecs.encodePerVideoMeta(perMetaMap),
+                    perVideoMode = perVideoMode,
+                    createdAtMs = now,
+                    updatedAtMs = now
+                )
+                checkpointDb.createJob(jobPayload, checkpointItems)
             }
+
+            BatchProcessingService.startJob(appContext, jobId)
         }
     }
 
-    fun requestCancelProcessing() {
-        cancelFlag.set(true)
+    fun resumeUnfinishedJob() {
+        val unfinished = _uiState.value.unfinishedJob ?: return
         _uiState.update {
             it.copy(
-                isCancelRequested = true,
-                statusMessage = "Stopping safely after the current video..."
+                currentScreen = AppScreen.PROCESSING,
+                isProcessing = true,
+                totalProcessingCount = unfinished.totalCount,
+                doneProcessingCount = unfinished.completedCount,
+                currentActionLabel = "Resuming from checkpoint...",
+                isPauseRequested = false,
+                isCancelRequested = false,
+                batchSummary = null
             )
         }
+        BatchProcessingService.startJob(appContext, unfinished.jobId)
+    }
+
+    fun dismissUnfinishedJob() {
+        val unfinished = _uiState.value.unfinishedJob ?: return
+        checkpointDb.clearCheckpoint(unfinished.jobId)
+        _uiState.update { it.copy(unfinishedJob = null, statusMessage = "Unfinished job cleared") }
+    }
+
+    fun requestPauseProcessing() {
+        BatchProcessingService.pauseJob(appContext)
+    }
+
+    fun requestCancelProcessing() {
+        BatchProcessingService.cancelJob(appContext)
     }
 
     fun undoJob(record: JobHistoryRecord) {
@@ -569,12 +858,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearHistory() {
         historyStore.clear()
-        _uiState.update {
-            it.copy(
-                history = emptyList(),
-                statusMessage = "History cleared"
-            )
-        }
+        _uiState.update { it.copy(history = emptyList(), statusMessage = "History cleared") }
     }
 
     fun inspectVideo(item: VideoItem) {
@@ -583,9 +867,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             val info = repository.inspectVideo(item)
-            _uiState.update {
-                it.copy(isInspecting = false, inspectedVideo = info)
-            }
+            _uiState.update { it.copy(isInspecting = false, inspectedVideo = info) }
         }
     }
 
@@ -605,7 +887,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 preferences = state.preferences.copy(defaultSeparator = separator),
                 renameConfig = state.renameConfig.copy(separator = separator)
             )
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(renamePreview = computeRenamePreview(updated))
         }
     }
 
@@ -616,7 +898,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 preferences = state.preferences.copy(defaultPadding = padding),
                 renameConfig = state.renameConfig.copy(startNumberText = padding)
             )
-            updated.copy(renamePreview = computePreview(updated))
+            updated.copy(renamePreview = computeRenamePreview(updated))
         }
     }
 
@@ -630,19 +912,30 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshStorage() {
-        _uiState.update { it.copy(storageInfo = StorageHelper.getStorageInfo()) }
+    fun readCrashLog(): String? = CrashLogManager.readLog(appContext)
+
+    fun clearCrashLog() {
+        CrashLogManager.clearLog(appContext)
+        _uiState.update { it.copy(hasCrashLog = false, statusMessage = "Crash log cleared") }
     }
 
     fun consumeStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
     }
 
-    private fun computePreview(state: ClipTagUiState): List<RenamePreviewItem> {
+    private fun computeSplitPreview(state: ClipTagUiState): SplitPreviewSummary {
+        val count = state.selectedVideos.count { it.splitEnabled }
+        return SplitEngine.buildPreview(count, state.splitConfig)
+    }
+
+    private fun computeRenamePreview(state: ClipTagUiState): List<RenamePreviewItem> {
+        val splitActive = state.selectedVideos.any { it.splitEnabled }
         return RenameEngine.buildPreview(
             videos = state.allLoadedVideos,
             config = state.renameConfig,
-            existingFolderNames = state.existingFolderNames
+            existingFolderNames = state.existingFolderNames,
+            splitConfig = if (splitActive) state.splitConfig else null,
+            maxPreviewItems = 120 // Keep UI preview snappy even with 3,000+ videos!
         )
     }
 }

@@ -31,14 +31,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.forgegrid.cliptag.ui.theme.ThumbnailSwatches
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /**
- * Lightweight in-memory LRU cache for real video thumbnails (avoids heavy image-loading libraries).
+ * Bounded 24 MB LRU cache for visible-viewport video thumbnails.
+ * Automatically cancels thumbnail decode when an item scrolls off-screen.
  */
 private object ThumbnailCache {
-    private val maxKb = (Runtime.getRuntime().maxMemory() / 1024L / 12L).toInt().coerceAtLeast(2048)
-    private val cache = object : LruCache<String, Bitmap>(maxKb) {
+    private const val MAX_CACHE_KB = 24 * 1024 // 24 MB hard cap
+    private val dynamicMaxKb = minOf(
+        MAX_CACHE_KB,
+        (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceAtLeast(2048)
+    )
+    private val cache = object : LruCache<String, Bitmap>(dynamicMaxKb) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
@@ -50,23 +56,25 @@ private object ThumbnailCache {
 
 private suspend fun loadVideoThumbnail(context: Context, uri: Uri): Bitmap? =
     withContext(Dispatchers.IO) {
+        if (!isActive) return@withContext null
         val key = uri.toString()
         ThumbnailCache.get(key)?.let { return@withContext it }
         var bitmap: Bitmap? = null
         try {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                if (!isActive) return@withContext null
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(pfd.fileDescriptor)
                     val frame = retriever.getScaledFrameAtTime(
                         1_000_000L,
                         MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                        320,
-                        320
+                        256,
+                        256
                     ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    if (frame != null) {
-                        val scaled = if (frame.width > 320 || frame.height > 320) {
-                            val ratio = minOf(320f / frame.width, 320f / frame.height)
+                    if (frame != null && isActive) {
+                        val scaled = if (frame.width > 256 || frame.height > 256) {
+                            val ratio = minOf(256f / frame.width, 256f / frame.height)
                             Bitmap.createScaledBitmap(
                                 frame,
                                 (frame.width * ratio).toInt().coerceAtLeast(1),
@@ -83,6 +91,8 @@ private suspend fun loadVideoThumbnail(context: Context, uri: Uri): Bitmap? =
                     retriever.release()
                 }
             }
+        } catch (_: OutOfMemoryError) {
+            System.gc()
         } catch (_: Exception) {
             // Gracefully fall back to swatch color + play triangle
         }
@@ -95,14 +105,17 @@ fun VideoThumbnailBox(
     swatchIndex: Int,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 14.dp,
-    playIconSize: Dp = 28.dp
+    playIconSize: Dp = 28.dp,
+    loadThumbnails: Boolean = true
 ) {
     val context = LocalContext.current
     val swatchColor = ThumbnailSwatches[swatchIndex.mod(ThumbnailSwatches.size).let { if (it < 0) it + ThumbnailSwatches.size else it }]
-    var bitmap by remember(uri) { mutableStateOf(uri?.let { ThumbnailCache.get(it.toString()) }) }
+    var bitmap by remember(uri, loadThumbnails) {
+        mutableStateOf(if (loadThumbnails) uri?.let { ThumbnailCache.get(it.toString()) } else null)
+    }
 
-    LaunchedEffect(uri) {
-        if (uri != null && bitmap == null) {
+    LaunchedEffect(uri, loadThumbnails) {
+        if (loadThumbnails && uri != null && bitmap == null) {
             bitmap = loadVideoThumbnail(context, uri)
         }
     }
@@ -114,7 +127,7 @@ fun VideoThumbnailBox(
         contentAlignment = Alignment.Center
     ) {
         val loaded = bitmap
-        if (loaded != null) {
+        if (loaded != null && loadThumbnails) {
             Image(
                 bitmap = loaded.asImageBitmap(),
                 contentDescription = null,

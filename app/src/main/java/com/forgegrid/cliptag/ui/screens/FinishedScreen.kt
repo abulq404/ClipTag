@@ -121,6 +121,13 @@ fun FinishedScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 14.dp)
                     ) {
+                        if (summary.movedCount > 0 || summary.foldersCreatedCount > 0) {
+                            SummaryRow("Moved to folders", "${summary.movedCount} (${summary.foldersCreatedCount} folders)")
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 12.dp),
+                                color = ClipTagTokens.colors.cardBorder
+                            )
+                        }
                         SummaryRow("Renamed", summary.renamedCount.toString())
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 12.dp),

@@ -1,7 +1,11 @@
 package com.forgegrid.cliptag.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,13 +17,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
@@ -46,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -62,15 +72,21 @@ import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 fun SettingsScreen(
     preferences: AppPreferences,
     storageInfo: StorageInfo,
+    hasCrashLog: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
+    onFastListModeChange: (Boolean) -> Unit,
     onDefaultSeparatorChange: (SeparatorOption) -> Unit,
     onDefaultPaddingChange: (String) -> Unit,
     onDefaultStripChange: (Boolean) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onReadCrashLog: () -> String?,
+    onClearCrashLog: () -> Unit
 ) {
     val context = LocalContext.current
     var showAboutDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showCrashDialog by remember { mutableStateOf(false) }
+    var crashLogText by remember { mutableStateOf<String?>(null) }
     var sepMenuOpen by remember { mutableStateOf(false) }
     var padMenuOpen by remember { mutableStateOf(false) }
 
@@ -97,7 +113,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Storage status card (StatFs real reading)
+                // Storage status card
                 item {
                     ClipTagCard(cornerRadius = 18.dp) {
                         Column(
@@ -151,6 +167,14 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
                             SettingToggleRow(
+                                title = "Fast list mode",
+                                subtitle = "Recommended for 250+ videos to avoid thumbnail lag",
+                                checked = preferences.fastListMode,
+                                onCheckedChange = onFastListModeChange,
+                                testTag = "settings_fast_list_switch"
+                            )
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            SettingToggleRow(
                                 title = "Strip source metadata by default",
                                 subtitle = "Clear old encoder, URL, GPS & XMP tags",
                                 checked = preferences.defaultStripSourceMetadata,
@@ -199,6 +223,94 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Background Reliability & Diagnostics card
+                item {
+                    ClipTagCard(cornerRadius = 18.dp) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(58.dp)
+                                    .clickable {
+                                        try {
+                                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                            }
+                                            context.startActivity(intent)
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("settings_battery_guide_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BatteryChargingFull,
+                                    contentDescription = null,
+                                    tint = ClipTagTokens.colors.success,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Battery Optimization Guide",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Set Battery to Unrestricted for 3,000+ file jobs",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .clickable {
+                                        crashLogText = onReadCrashLog()
+                                        showCrashDialog = true
+                                    }
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("settings_crash_log_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BugReport,
+                                    contentDescription = null,
+                                    tint = if (hasCrashLog) ClipTagTokens.colors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "View Last Crash Log",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (hasCrashLog) "Crash report available" else "No crashes recorded",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -283,8 +395,52 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
-                    Text("Cancel")
+                TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showCrashDialog) {
+        AlertDialog(
+            onDismissRequest = { showCrashDialog = false },
+            title = { Text("Diagnostics — Last Crash Log") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = crashLogText ?: "No crashes recorded on this device.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!crashLogText.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("ClipTag Crash Log", crashLogText))
+                            }
+                        ) {
+                            Text("Copy Log", fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = {
+                                onClearCrashLog()
+                                crashLogText = null
+                            }
+                        ) {
+                            Text("Clear Log", color = ClipTagTokens.colors.error)
+                        }
+                    }
+                    TextButton(onClick = { showCrashDialog = false }) {
+                        Text("Close")
+                    }
                 }
             }
         )
@@ -304,7 +460,7 @@ fun SettingsScreen(
                     Column {
                         Text("ClipTag", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "Version 1.0 • Offline",
+                            "Version 1.1 • Offline",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -314,7 +470,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Built by $brand for fast, zero-copy in-place bulk video renaming and MP4/MOV/M4V metadata editing.",
+                        text = "Built by $brand for fast, zero-copy bulk video organizing, renaming, and in-place MP4/MOV/M4V metadata editing.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(

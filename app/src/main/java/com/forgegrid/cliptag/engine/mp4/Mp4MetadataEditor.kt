@@ -24,7 +24,7 @@ sealed class Mp4EditResult {
  */
 object Mp4MetadataEditor {
 
-    private const val MAX_MOOV_MEMORY_BYTES = 48L * 1024L * 1024L // Safety cap for moov in RAM
+    private const val MAX_MOOV_MEMORY_BYTES = 64L * 1024L * 1024L // Safety cap for moov in RAM (64 MB)
     private const val MIN_APPEND_SAFETY_BYTES = 2L * 1024L * 1024L // 2 MB free space margin
 
     // Standard Apple/iTunes handler payload for `meta/hdlr`
@@ -43,20 +43,23 @@ object Mp4MetadataEditor {
         metadata: VideoMetadataInput,
         availableBytesProvider: () -> Long
     ): Mp4EditResult {
-        val fileSize = channel.size()
-        if (fileSize < 16) return Mp4EditResult.NeedsFallback("File too small for MP4 container")
+        val fileSize = try { channel.size() } catch (_: Exception) {
+            return Mp4EditResult.NeedsFallback("Skipped (Unreadable file)")
+        }
+        if (fileSize < 16L) return Mp4EditResult.NeedsFallback("Skipped (Not valid MP4/MOV)")
 
-        val topBoxes = Mp4Atoms.parseTopLevelBoxes(channel)
-        if (!Mp4Atoms.isMp4BrandCompatible(channel, topBoxes)) {
-            return Mp4EditResult.NeedsFallback("Not a standard MP4/MOV/M4V box structure")
+        // Magic-byte verification: never blindly trust file extension!
+        if (!Mp4Atoms.hasValidFtypMagic(channel)) {
+            return Mp4EditResult.NeedsFallback("Skipped (Not valid MP4/MOV)")
         }
 
+        val topBoxes = Mp4Atoms.parseTopLevelBoxes(channel)
         val moovIndex = topBoxes.indexOfFirst { it.type == "moov" }
-        if (moovIndex == -1) return Mp4EditResult.NeedsFallback("Missing moov atom")
+        if (moovIndex == -1) return Mp4EditResult.NeedsFallback("Corrupt MP4 header")
 
         val moovBox = topBoxes[moovIndex]
-        if (moovBox.payloadSize <= 0 || moovBox.payloadSize > MAX_MOOV_MEMORY_BYTES) {
-            return Mp4EditResult.NeedsFallback("moov atom exceeds safe memory threshold")
+        if (moovBox.payloadSize <= 0L || moovBox.payloadSize > MAX_MOOV_MEMORY_BYTES) {
+            return Mp4EditResult.NeedsFallback("moov atom exceeds 64 MB limit")
         }
 
         // Reject fragmented MP4 (moof) to guarantee 100% lossless playback safety
@@ -64,12 +67,17 @@ object Mp4MetadataEditor {
             return Mp4EditResult.NeedsFallback("Fragmented MP4 requires fallback rewrite")
         }
 
-        val oldMoovBuf = ByteBuffer.allocate(moovBox.payloadSize.toInt())
-        val bytesRead = Mp4Atoms.readFullyAt(channel, oldMoovBuf, moovBox.payloadOffset)
-        if (bytesRead != moovBox.payloadSize.toInt()) {
-            return Mp4EditResult.NeedsFallback("Unable to read complete moov atom")
+        val oldMoovPayload = try {
+            val oldMoovBuf = ByteBuffer.allocate(moovBox.payloadSize.toInt())
+            val bytesRead = Mp4Atoms.readFullyAt(channel, oldMoovBuf, moovBox.payloadOffset)
+            if (bytesRead != moovBox.payloadSize.toInt()) {
+                return Mp4EditResult.NeedsFallback("Corrupt MP4 header")
+            }
+            oldMoovBuf.array()
+        } catch (_: OutOfMemoryError) {
+            System.gc()
+            return Mp4EditResult.NeedsFallback("Skipped (Insufficient RAM for moov)")
         }
-        val oldMoovPayload = oldMoovBuf.array()
 
         // Rebuild moov payload with stripped/updated udta/meta/ilst and optional timestamp reset
         val newMoovBytes = rebuildMoov(oldMoovPayload, metadata)

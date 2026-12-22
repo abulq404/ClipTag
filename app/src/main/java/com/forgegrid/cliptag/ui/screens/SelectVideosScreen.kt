@@ -17,15 +17,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,21 +46,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.forgegrid.cliptag.data.VideoItem
+import com.forgegrid.cliptag.engine.processor.StorageHelper
 import com.forgegrid.cliptag.ui.components.BottomActionContainer
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.ClipTagCheckbox
 import com.forgegrid.cliptag.ui.components.ClipTagPrimaryButton
 import com.forgegrid.cliptag.ui.components.ClipTagTopBar
+import com.forgegrid.cliptag.ui.components.SwatchPlayBadge
 import com.forgegrid.cliptag.ui.components.VideoThumbnailBox
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 
 @Composable
 fun SelectVideosScreen(
     videos: List<VideoItem>,
+    skippedJunkCount: Int,
+    fastListMode: Boolean,
     isLoading: Boolean,
     onBack: () -> Unit,
     onPickFolder: () -> Unit,
     onPickVideos: () -> Unit,
+    onToggleFastListMode: () -> Unit,
     onToggleSelect: (String) -> Unit,
     onSelectAllToggle: () -> Unit,
     onContinue: () -> Unit
@@ -74,9 +84,25 @@ fun SelectVideosScreen(
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
         ) {
-            ClipTagTopBar(title = "Select videos", onBack = onBack)
+            ClipTagTopBar(
+                title = "Select videos",
+                onBack = onBack,
+                trailing = {
+                    if (videos.isNotEmpty()) {
+                        IconButton(
+                            onClick = onToggleFastListMode,
+                            modifier = Modifier.testTag("toggle_fast_list_button")
+                        ) {
+                            Icon(
+                                imageVector = if (fastListMode) Icons.Rounded.GridView else Icons.Rounded.ViewList,
+                                contentDescription = if (fastListMode) "Switch to thumbnail grid" else "Switch to fast list mode",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            )
 
-            // Compact dual picker bar (SAF folder tree OR multi-video picker)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -99,16 +125,25 @@ fun SelectVideosScreen(
                 )
             }
 
+            if (skippedJunkCount > 0) {
+                Text(
+                    text = "Skipped $skippedJunkCount temp/unreadable ${if (skippedJunkCount == 1) "item" else "items"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ClipTagTokens.colors.warning,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                )
+            }
+
             if (videos.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "$selectedCount of ${videos.size} selected",
+                        text = "$selectedCount of ${videos.size} selected" + if (fastListMode) " • Fast list" else "",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -133,11 +168,18 @@ fun SelectVideosScreen(
             ) {
                 when {
                     isLoading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = "Scanning folder in single pass...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                     videos.isEmpty() -> {
@@ -167,10 +209,59 @@ fun SelectVideosScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Open a folder for direct in-place renaming and safe metadata editing without copying files.",
+                                        text = "Fast single-pass scanning handles 3,000+ videos smoothly with zero duplicate copies.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+                        }
+                    }
+                    fastListMode -> {
+                        // Zero-lag Fast List Mode (default ON for 250+ videos — never invokes MediaMetadataRetriever!)
+                        LazyColumn(
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(videos, key = { it.id }) { item ->
+                                ClipTagCard(
+                                    cornerRadius = 14.dp,
+                                    onClick = { onToggleSelect(item.id) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SwatchPlayBadge(
+                                            swatchIndex = item.swatchIndex,
+                                            size = 40.dp,
+                                            cornerRadius = 10.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.displayName,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = StorageHelper.formatBytes(item.sizeBytes),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        ClipTagCheckbox(
+                                            checked = item.isSelected,
+                                            onCheckedChange = { onToggleSelect(item.id) },
+                                            contentDescription = if (item.isSelected) "Deselect ${item.displayName}" else "Select ${item.displayName}",
+                                            visualSize = 22.dp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -264,22 +355,16 @@ private fun VideoGridTile(
             swatchIndex = item.swatchIndex,
             cornerRadius = 14.dp,
             playIconSize = 30.dp,
+            loadThumbnails = true,
             modifier = Modifier.fillMaxSize()
         )
-
-        // Subtle dark gradient for filename legibility
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(34.dp)
                 .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f))
-                    )
-                )
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f))))
         )
-
         Text(
             text = item.displayName,
             style = MaterialTheme.typography.labelSmall,
@@ -290,7 +375,6 @@ private fun VideoGridTile(
                 .align(Alignment.BottomStart)
                 .padding(horizontal = 7.dp, vertical = 5.dp)
         )
-
         ClipTagCheckbox(
             checked = item.isSelected,
             onCheckedChange = onToggle,

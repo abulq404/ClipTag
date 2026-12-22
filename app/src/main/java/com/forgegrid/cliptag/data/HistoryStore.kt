@@ -41,6 +41,8 @@ class HistoryStore(context: Context) {
                         title = obj.optString("title"),
                         timestampMs = obj.optLong("timestampMs"),
                         totalCount = obj.optInt("totalCount"),
+                        movedCount = obj.optInt("movedCount", 0),
+                        foldersCreatedCount = obj.optInt("foldersCreatedCount", 0),
                         renamedCount = obj.optInt("renamedCount"),
                         metadataUpdatedCount = obj.optInt("metadataUpdatedCount"),
                         skippedCount = obj.optInt("skippedCount"),
@@ -68,6 +70,8 @@ class HistoryStore(context: Context) {
                 obj.put("title", r.title)
                 obj.put("timestampMs", r.timestampMs)
                 obj.put("totalCount", r.totalCount)
+                obj.put("movedCount", r.movedCount)
+                obj.put("foldersCreatedCount", r.foldersCreatedCount)
                 obj.put("renamedCount", r.renamedCount)
                 obj.put("metadataUpdatedCount", r.metadataUpdatedCount)
                 obj.put("skippedCount", r.skippedCount)
@@ -76,7 +80,7 @@ class HistoryStore(context: Context) {
                 obj.put("swatchIndex", r.swatchIndex)
                 obj.put("undone", r.undone)
                 val undoArr = JSONArray()
-                for (u in r.undoEntries) {
+                for (u in r.undoEntries.take(500)) {
                     val uObj = JSONObject()
                     uObj.put("uriString", u.uriString)
                     uObj.put("currentName", u.currentName)
@@ -93,7 +97,6 @@ class HistoryStore(context: Context) {
                 tmp.delete()
             }
         } catch (_: Exception) {
-            // Safe ignore
         }
     }
 

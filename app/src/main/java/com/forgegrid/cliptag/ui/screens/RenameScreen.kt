@@ -256,7 +256,11 @@ fun RenameScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = preview.targetName,
+                                    text = if (!preview.folderName.isNullOrBlank()) {
+                                        "${preview.folderName} / ${preview.targetName}"
+                                    } else {
+                                        preview.targetName
+                                    },
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,

@@ -6,7 +6,8 @@ import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 
 /**
- * Low-level 64-bit-safe ISO BMFF (MP4 / MOV / M4V) atom helpers.
+ * Low-level 64-bit-safe ISO BMFF (MP4 / MOV / M4V) atom helpers with
+ * strict overflow guards and magic-byte container verification.
  */
 object Mp4Atoms {
 
@@ -16,6 +17,14 @@ object Mp4Atoms {
         0x97.toByte(), 0xA9.toByte(), 0x42.toByte(), 0xE8.toByte(),
         0x9C.toByte(), 0x71.toByte(), 0x99.toByte(), 0x94.toByte(),
         0x91.toByte(), 0xE3.toByte(), 0xAF.toByte(), 0xAC.toByte()
+    )
+
+    // Verified MP4 / MOV / M4V major brands (first 4 bytes of ftyp payload)
+    private val VALID_MP4_BRANDS = setOf(
+        "isom", "iso2", "iso3", "iso4", "iso5", "iso6",
+        "mp41", "mp42", "M4V ", "M4VP", "M4A ", "M4B ",
+        "qt  ", "avc1", "hev1", "hvc1", "mp71", "dash",
+        "MSNV", "f4v ", "mmp4", "ndxc", "ndxh", "ndxm"
     )
 
     data class BoxInfo(
@@ -56,16 +65,45 @@ object Mp4Atoms {
     }
 
     /**
-     * Reads all top-level boxes sequentially using 64-bit safe sizes.
+     * Reads the first 12 bytes to confirm a valid ISO BMFF `ftyp` header and recognized brand.
+     * Prevents blindly treating renamed WebM/MKV/HTML/corrupt files as MP4.
+     */
+    fun hasValidFtypMagic(channel: FileChannel): Boolean {
+        return try {
+            val fileSize = channel.size()
+            if (fileSize < 12L) return false
+            val buf = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
+            if (readFullyAt(channel, buf, 0L) < 12) return false
+            buf.flip()
+            val ftypSize = buf.int.toLong() and 0xFFFFFFFFL
+            val typeBytes = ByteArray(4)
+            buf.get(typeBytes)
+            val boxType = String(typeBytes, StandardCharsets.ISO_8859_1)
+            val brandBytes = ByteArray(4)
+            buf.get(brandBytes)
+            val brand = String(brandBytes, StandardCharsets.ISO_8859_1)
+
+            if (boxType != "ftyp") return false
+            if (ftypSize < 12L || ftypSize > fileSize || ftypSize > 64L * 1024L) return false
+            brand in VALID_MP4_BRANDS || brand.startsWith("iso") || brand.startsWith("mp4") || brand.startsWith("M4V")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Reads all top-level boxes sequentially using overflow-safe 64-bit math.
      * Never loads box payloads (like huge `mdat`) into RAM.
      */
-    fun parseTopLevelBoxes(channel: FileChannel): List<BoxInfo> {
-        val fileSize = channel.size()
+    fun parseTopLevelBoxes(channel: FileChannel, maxBoxes: Int = 512): List<BoxInfo> {
+        val fileSize = try { channel.size() } catch (_: Exception) { return emptyList() }
+        if (fileSize < 8L) return emptyList()
+
         val result = mutableListOf<BoxInfo>()
         var offset = 0L
         val headerBuf = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN)
 
-        while (offset + 8 <= fileSize) {
+        while (offset >= 0L && offset <= fileSize - 8L && result.size < maxBoxes) {
             headerBuf.clear()
             headerBuf.limit(8)
             val read = readFullyAt(channel, headerBuf, offset)
@@ -81,34 +119,37 @@ object Mp4Atoms {
             val headerSize: Int
             var isLarge = false
             var isEof = false
+            val maxRemaining = fileSize - offset
 
             when (rawSize) {
                 0L -> {
-                    boxSize = fileSize - offset
+                    boxSize = maxRemaining
                     headerSize = 8
                     isEof = true
                 }
                 1L -> {
-                    if (offset + 16 > fileSize) break
+                    if (maxRemaining < 16L) break
                     headerBuf.clear()
                     headerBuf.limit(8)
-                    val extRead = readFullyAt(channel, headerBuf, offset + 8)
+                    val extRead = readFullyAt(channel, headerBuf, offset + 8L)
                     if (extRead < 8) break
                     headerBuf.flip()
-                    boxSize = headerBuf.long
-                    if (boxSize < 16 || offset + boxSize > fileSize) break
+                    val large = headerBuf.long
+                    // Guard against negative or overflowing 64-bit box sizes
+                    if (large < 16L || large > maxRemaining) break
+                    boxSize = large
                     headerSize = 16
                     isLarge = true
                 }
                 else -> {
-                    if (rawSize < 8 || offset + rawSize > fileSize) break
+                    if (rawSize < 8L || rawSize > maxRemaining) break
                     boxSize = rawSize
                     headerSize = 8
                 }
             }
 
             var uuid: ByteArray? = null
-            if (type == "uuid" && boxSize >= headerSize + 16) {
+            if (type == "uuid" && boxSize >= headerSize + 16L) {
                 val uuidBuf = ByteBuffer.allocate(16)
                 if (readFullyAt(channel, uuidBuf, offset + headerSize) == 16) {
                     uuid = uuidBuf.array()
@@ -126,21 +167,26 @@ object Mp4Atoms {
                     uuid = uuid
                 )
             )
+            if (boxSize <= 0L) break
             offset += boxSize
         }
         return result
     }
 
     /**
-     * Parses direct child boxes inside an in-memory byte array slice.
+     * Parses direct child boxes inside an in-memory byte array slice safely.
      */
     fun parseChildBoxes(data: ByteArray, start: Int = 0, end: Int = data.size): List<BoxInfo> {
+        val safeEnd = end.coerceAtMost(data.size)
         val result = mutableListOf<BoxInfo>()
         val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
-        var offset = start
-        while (offset + 8 <= end) {
+        var offset = start.coerceAtLeast(0)
+        var guard = 0
+        while (offset <= safeEnd - 8 && guard < 4096) {
+            guard++
             val rawSize = buf.getInt(offset).toLong() and 0xFFFFFFFFL
             val type = String(data, offset + 4, 4, StandardCharsets.ISO_8859_1)
+            val remaining = (safeEnd - offset).toLong()
 
             val boxSize: Long
             val headerSize: Int
@@ -149,26 +195,27 @@ object Mp4Atoms {
 
             when (rawSize) {
                 0L -> {
-                    boxSize = (end - offset).toLong()
+                    boxSize = remaining
                     headerSize = 8
                     isEof = true
                 }
                 1L -> {
-                    if (offset + 16 > end) break
-                    boxSize = buf.getLong(offset + 8)
-                    if (boxSize < 16 || offset + boxSize > end) break
+                    if (remaining < 16L) break
+                    val large = buf.getLong(offset + 8)
+                    if (large < 16L || large > remaining) break
+                    boxSize = large
                     headerSize = 16
                     isLarge = true
                 }
                 else -> {
-                    if (rawSize < 8 || offset + rawSize > end) break
+                    if (rawSize < 8L || rawSize > remaining) break
                     boxSize = rawSize
                     headerSize = 8
                 }
             }
 
             var uuid: ByteArray? = null
-            if (type == "uuid" && boxSize >= headerSize + 16) {
+            if (type == "uuid" && boxSize >= headerSize + 16L) {
                 uuid = data.copyOfRange(offset + headerSize, offset + headerSize + 16)
             }
 
@@ -183,6 +230,7 @@ object Mp4Atoms {
                     uuid = uuid
                 )
             )
+            if (boxSize <= 0L || boxSize > Int.MAX_VALUE.toLong()) break
             offset += boxSize.toInt()
         }
         return result
@@ -209,8 +257,11 @@ object Mp4Atoms {
     }
 
     fun buildContainerBox(type: String, children: List<ByteArray>): ByteArray {
-        val totalPayload = children.sumOf { it.size }
-        val payload = ByteArray(totalPayload)
+        val totalPayload = children.sumOf { it.size.toLong() }
+        if (totalPayload > Int.MAX_VALUE.toLong() - 16L) {
+            throw IllegalStateException("Container box exceeds safe memory limit")
+        }
+        val payload = ByteArray(totalPayload.toInt())
         var pos = 0
         for (child in children) {
             System.arraycopy(child, 0, payload, pos, child.size)
@@ -236,13 +287,7 @@ object Mp4Atoms {
     }
 
     fun isMp4BrandCompatible(channel: FileChannel, boxes: List<BoxInfo>): Boolean {
-        val ftyp = boxes.firstOrNull { it.type == "ftyp" } ?: return boxes.any { it.type == "moov" }
-        if (ftyp.size > 4096) return boxes.any { it.type == "moov" }
-        val buf = ByteBuffer.allocate(ftyp.payloadSize.toInt())
-        if (readFullyAt(channel, buf, ftyp.payloadOffset) < 4) return false
-        val brand = String(buf.array(), 0, 4, StandardCharsets.ISO_8859_1)
-        // Quick sanity: reject obviously non-video audio-only or corrupted boxes, accept standard mp4/mov/m4v brands
-        return boxes.any { it.type == "moov" } && brand.isNotBlank()
+        return hasValidFtypMagic(channel) && boxes.any { it.type == "moov" }
     }
 
     fun readFullyAt(channel: FileChannel, buffer: ByteBuffer, position: Long): Int {
@@ -267,13 +312,13 @@ object Mp4Atoms {
     }
 
     fun zeroRegion(channel: FileChannel, offset: Long, length: Long) {
-        if (length <= 0) return
+        if (length <= 0L) return
         val chunkSize = 64 * 1024
         val zeros = ByteArray(minOf(chunkSize.toLong(), length).toInt())
         val buf = ByteBuffer.wrap(zeros)
         var remaining = length
         var pos = offset
-        while (remaining > 0) {
+        while (remaining > 0L) {
             val toWrite = minOf(zeros.size.toLong(), remaining).toInt()
             buf.clear()
             buf.limit(toWrite)
