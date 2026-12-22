@@ -1,0 +1,6 @@
+{
+  "name": "ClipTag",
+  "description": "Offline bulk video renamer and in-place MP4/MOV/M4V metadata editor",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

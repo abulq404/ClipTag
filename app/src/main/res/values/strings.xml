@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ClipTag</string>
+    <string name="tagline">Rename. Tag. Convert.</string>
+    <string name="get_started">Get started</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_queue">Queue</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+    <string name="hero_title">Organize your videos</string>
+    <string name="hero_subtitle">Rename and edit details in bulk</string>
+    <string name="select_videos_cta">+ Select videos</string>
+    <string name="recent_jobs">Recent jobs</string>
+    <string name="about_brand">ForgeGrid</string>
+    <string name="about_contact">https://www.facebook.com/ahammed.ullah.578937</string>
+</resources>

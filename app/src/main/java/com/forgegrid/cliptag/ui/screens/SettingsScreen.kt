@@ -1,0 +1,412 @@
+package com.forgegrid.cliptag.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.forgegrid.cliptag.data.AppPreferences
+import com.forgegrid.cliptag.data.SeparatorOption
+import com.forgegrid.cliptag.data.StorageInfo
+import com.forgegrid.cliptag.engine.processor.StorageHelper
+import com.forgegrid.cliptag.ui.components.ClipTagCard
+import com.forgegrid.cliptag.ui.components.ClipTagLogoBadge
+import com.forgegrid.cliptag.ui.components.ClipTagTopBar
+import com.forgegrid.cliptag.ui.theme.ClipTagTokens
+
+@Composable
+fun SettingsScreen(
+    preferences: AppPreferences,
+    storageInfo: StorageInfo,
+    onDarkThemeChange: (Boolean) -> Unit,
+    onDefaultSeparatorChange: (SeparatorOption) -> Unit,
+    onDefaultPaddingChange: (String) -> Unit,
+    onDefaultStripChange: (Boolean) -> Unit,
+    onClearHistory: () -> Unit
+) {
+    val context = LocalContext.current
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var showClearDialog by remember { mutableStateOf(false) }
+    var sepMenuOpen by remember { mutableStateOf(false) }
+    var padMenuOpen by remember { mutableStateOf(false) }
+
+    val usedRatio = if (storageInfo.totalBytes > 0L) {
+        ((storageInfo.totalBytes - storageInfo.availableBytes).toFloat() / storageInfo.totalBytes.toFloat())
+            .coerceIn(0f, 1f)
+    } else 0f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+        ) {
+            ClipTagTopBar(title = "Settings")
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Storage status card (StatFs real reading)
+                item {
+                    ClipTagCard(cornerRadius = 18.dp) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Storage,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Device storage",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { usedRatio },
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = ClipTagTokens.colors.progressTrack,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                            Text(
+                                text = "${StorageHelper.formatBytes(storageInfo.availableBytes)} free of ${StorageHelper.formatBytes(storageInfo.totalBytes)} • In-place processing uses minimal extra space",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // Preferences card
+                item {
+                    ClipTagCard(cornerRadius = 18.dp) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SettingToggleRow(
+                                title = "Dark mode",
+                                subtitle = "Switch between light and midnight theme",
+                                checked = preferences.darkTheme,
+                                onCheckedChange = onDarkThemeChange,
+                                testTag = "settings_dark_mode_switch"
+                            )
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            SettingToggleRow(
+                                title = "Strip source metadata by default",
+                                subtitle = "Clear old encoder, URL, GPS & XMP tags",
+                                checked = preferences.defaultStripSourceMetadata,
+                                onCheckedChange = onDefaultStripChange
+                            )
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            Box {
+                                SettingActionRow(
+                                    title = "Default separator",
+                                    value = preferences.defaultSeparator.label,
+                                    onClick = { sepMenuOpen = true }
+                                )
+                                DropdownMenu(
+                                    expanded = sepMenuOpen,
+                                    onDismissRequest = { sepMenuOpen = false }
+                                ) {
+                                    SeparatorOption.entries.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(option.label) },
+                                            onClick = {
+                                                onDefaultSeparatorChange(option)
+                                                sepMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            Box {
+                                SettingActionRow(
+                                    title = "Default number padding",
+                                    value = preferences.defaultPadding,
+                                    onClick = { padMenuOpen = true }
+                                )
+                                DropdownMenu(
+                                    expanded = padMenuOpen,
+                                    onDismissRequest = { padMenuOpen = false }
+                                ) {
+                                    listOf("1", "01", "001", "0001").forEach { pad ->
+                                        DropdownMenuItem(
+                                            text = { Text(pad) },
+                                            onClick = {
+                                                onDefaultPaddingChange(pad)
+                                                padMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Actions card
+                item {
+                    ClipTagCard(cornerRadius = 18.dp) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .clickable { showClearDialog = true }
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("settings_clear_history_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = ClipTagTokens.colors.error,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Clear job history",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ClipTagTokens.colors.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .clickable { showAboutDialog = true }
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("settings_about_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "About ClipTag",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Clear job history?") },
+            text = { Text("This removes saved batch logs and undo entries. Your video files will not be touched.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearHistory()
+                        showClearDialog = false
+                    }
+                ) {
+                    Text("Clear", color = ClipTagTokens.colors.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showAboutDialog) {
+        val brand = stringResource(R.string.about_brand)
+        val contactUrl = stringResource(R.string.about_contact)
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ClipTagLogoBadge(size = 42.dp)
+                    Column {
+                        Text("ClipTag", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Version 1.0 • Offline",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Built by $brand for fast, zero-copy in-place bulk video renaming and MP4/MOV/M4V metadata editing.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Contact: $contactUrl",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(contactUrl))
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) {
+                    Text("Close", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String = ""
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary),
+            modifier = if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier
+        )
+    }
+}
+
+@Composable
+private fun SettingActionRow(
+    title: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

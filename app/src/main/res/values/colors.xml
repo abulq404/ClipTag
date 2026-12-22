@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cliptag_indigo">#FF4F4CF5</color>
+    <color name="cliptag_amber">#FFFFAB1A</color>
+    <color name="cliptag_splash_bg">#FF141326</color>
+    <color name="cliptag_surface_bg">#FFF4F5FB</color>
+    <color name="cliptag_white">#FFFFFFFF</color>
+    <color name="cliptag_text_primary">#FF141529</color>
+    <color name="cliptag_text_secondary">#FF6B7086</color>
+    <color name="cliptag_success">#FF0CB576</color>
+    <color name="cliptag_error">#FFE53935</color>
+</resources>

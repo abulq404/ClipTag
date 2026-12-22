@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Tilted white rounded tag with indigo hole punch, centered in 66dp safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M31.5,27 L51.8,27 Q54.9,27 57.1,29.2 L79.8,51.9 Q83.4,55.5 79.8,59.1 L60.2,78.7 Q56.6,82.3 53.0,78.7 L29.2,54.9 Q27.0,52.7 27.0,49.6 L27.0,31.5 Q27.0,27 31.5,27 Z M39.0,34.5 A4.9,4.9 0 1,0 39.0,44.3 A4.9,4.9 0 1,0 39.0,34.5 Z" />
+    <!-- Rounded amber play triangle pointing right-up inside the tag -->
+    <path
+        android:fillColor="#FFAB1A"
+        android:pathData="M48.2,49.1 Q47.2,46.8 49.6,47.8 L65.5,54.2 Q67.9,55.2 66.0,57.0 L52.0,67.8 Q49.9,69.4 49.3,66.8 Z" />
+</vector>
