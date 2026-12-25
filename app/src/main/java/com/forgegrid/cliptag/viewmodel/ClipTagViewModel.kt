@@ -24,6 +24,7 @@ import com.forgegrid.cliptag.data.SortOption
 import com.forgegrid.cliptag.data.SplitConfig
 import com.forgegrid.cliptag.data.SplitPreviewSummary
 import com.forgegrid.cliptag.data.StorageInfo
+import com.forgegrid.cliptag.data.TargetLocationStatus
 import com.forgegrid.cliptag.data.UnfinishedJobSummary
 import com.forgegrid.cliptag.data.VideoItem
 import com.forgegrid.cliptag.data.VideoMetadataInput
@@ -67,6 +68,9 @@ data class ClipTagUiState(
     val totalProcessingCount: Int = 0,
     val doneProcessingCount: Int = 0,
     val currentActionLabel: String = "",
+    val speedEtaLabel: String = "",
+    val targetLocationStatus: TargetLocationStatus = TargetLocationStatus.SameAsSource,
+    val activeTargetUri: Uri? = null,
     val isPauseRequested: Boolean = false,
     val isCancelRequested: Boolean = false,
     val isProcessing: Boolean = false,
@@ -79,6 +83,7 @@ data class ClipTagUiState(
     val isInspecting: Boolean = false,
     val showInspectorSheet: Boolean = false,
     val statusMessage: String? = null,
+    val undoAvailable: Boolean = false,
     val isLoadingPicker: Boolean = false,
     val launchedSplitShortcut: Boolean = false
 ) {
@@ -86,6 +91,10 @@ data class ClipTagUiState(
     val splitCount: Int get() = selectedVideos.count { it.splitEnabled }
     val renameCount: Int get() = selectedVideos.count { it.renameEnabled }
     val metadataCount: Int get() = selectedVideos.count { it.metadataEnabled }
+    val isDirectUsbTagging: Boolean
+        get() = metadataCount > 0 &&
+            splitCount == 0 &&
+            ClipTagRepository.isRemovableDriveUri(currentFolderUri)
     val progressFraction: Float
         get() = if (totalProcessingCount <= 0) 0f
         else (doneProcessingCount.toFloat() / totalProcessingCount.toFloat()).coerceIn(0f, 1f)
@@ -99,6 +108,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
     private val historyStore = HistoryStore(appContext)
     private val checkpointDb = CheckpointDatabase(appContext)
     private val batchProcessor = BatchProcessor(appContext)
+    private var lastRemovedEntry: Pair<Int, VideoItem>? = null
 
     private val initialPrefs = preferencesManager.load()
     private val _uiState = MutableStateFlow(
@@ -126,6 +136,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         observeBatchServiceBus()
+        refreshTargetLocationStatus()
     }
 
     private fun observeBatchServiceBus() {
@@ -140,6 +151,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                                 totalProcessingCount = snap.totalCount,
                                 doneProcessingCount = snap.doneCount,
                                 currentActionLabel = snap.currentActionLabel,
+                                speedEtaLabel = snap.formattedSpeedEta,
                                 processingRows = snap.visibleRows,
                                 isPauseRequested = snap.pauseRequested,
                                 isCancelRequested = snap.cancelRequested
@@ -213,6 +225,12 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 currentScreen = AppScreen.SELECT_VIDEOS,
                 launchedSplitShortcut = enableSplitPreset
             )
+        }
+    }
+
+    fun openProcessingScreen() {
+        if (_uiState.value.isProcessing) {
+            _uiState.update { it.copy(currentScreen = AppScreen.PROCESSING) }
         }
     }
 
@@ -294,6 +312,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                     renamePreview = computeRenamePreview(updated)
                 )
             }
+            if (splitMode) refreshTargetLocationStatus()
         }
     }
 
@@ -363,8 +382,37 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
 
     fun removeVideoFromQueue(videoId: String) {
         _uiState.update { state ->
+            val idx = state.allLoadedVideos.indexOfFirst { it.id == videoId }
+            val removed = if (idx >= 0) state.allLoadedVideos[idx] else null
+            if (removed != null) {
+                lastRemovedEntry = idx to removed
+            }
             val list = state.allLoadedVideos.filterNot { it.id == videoId }
-            val updated = state.copy(allLoadedVideos = list)
+            val updated = state.copy(
+                allLoadedVideos = list,
+                statusMessage = if (removed != null) "Removed ${removed.displayName}" else state.statusMessage,
+                undoAvailable = removed != null
+            )
+            updated.copy(
+                splitPreview = computeSplitPreview(updated),
+                renamePreview = computeRenamePreview(updated)
+            )
+        }
+    }
+
+    fun undoRemoveFromQueue() {
+        val pair = lastRemovedEntry ?: return
+        lastRemovedEntry = null
+        _uiState.update { state ->
+            val list = state.allLoadedVideos.toMutableList()
+            val insertAt = pair.first.coerceIn(0, list.size)
+            if (list.none { it.id == pair.second.id }) {
+                list.add(insertAt, pair.second)
+            }
+            val updated = state.copy(
+                allLoadedVideos = list,
+                undoAvailable = false
+            )
             updated.copy(
                 splitPreview = computeSplitPreview(updated),
                 renamePreview = computeRenamePreview(updated)
@@ -484,6 +532,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         }
         when {
             state.splitCount > 0 -> {
+                refreshTargetLocationStatus()
                 _uiState.update {
                     it.copy(
                         currentScreen = AppScreen.SPLIT_FOLDERS,
@@ -561,6 +610,108 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateReuseExistingFolders(reuse: Boolean) {
+        _uiState.update { state ->
+            state.copy(splitConfig = state.splitConfig.copy(reuseExistingFolders = reuse))
+        }
+    }
+
+    fun refreshTargetLocationStatus() {
+        viewModelScope.launch {
+            val prefs = _uiState.value.preferences
+            val activeUri = _uiState.value.activeTargetUri
+            val status = withContext(Dispatchers.IO) {
+                when {
+                    activeUri != null -> {
+                        repository.validateTargetLocation(
+                            activeUri.toString(),
+                            repository.resolveReadableTargetLabel(activeUri)
+                        )
+                    }
+                    prefs.rememberDefaultTarget && !prefs.savedTargetTreeUri.isNullOrBlank() -> {
+                        repository.validateTargetLocation(prefs.savedTargetTreeUri, prefs.savedTargetLabel)
+                    }
+                    else -> TargetLocationStatus.SameAsSource
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    targetLocationStatus = status,
+                    activeTargetUri = if (status is TargetLocationStatus.Connected) status.uri else it.activeTargetUri
+                )
+            }
+        }
+    }
+
+    fun onTargetFolderPicked(treeUri: Uri) {
+        repository.takePersistablePermission(treeUri)
+        val label = repository.resolveReadableTargetLabel(treeUri)
+        val remember = _uiState.value.preferences.rememberDefaultTarget
+        if (remember) {
+            preferencesManager.saveTargetLocation(treeUri.toString(), label)
+        }
+        val status = TargetLocationStatus.Connected(
+            uri = treeUri,
+            label = label,
+            isRemovableDrive = ClipTagRepository.isRemovableDriveUri(treeUri)
+        )
+        _uiState.update { state ->
+            state.copy(
+                activeTargetUri = treeUri,
+                targetLocationStatus = status,
+                preferences = if (remember) {
+                    state.preferences.copy(savedTargetTreeUri = treeUri.toString(), savedTargetLabel = label)
+                } else {
+                    state.preferences
+                },
+                statusMessage = "Target set to $label"
+            )
+        }
+    }
+
+    fun resetTargetLocation() {
+        preferencesManager.saveTargetLocation(null, null)
+        _uiState.update { state ->
+            state.copy(
+                activeTargetUri = null,
+                targetLocationStatus = TargetLocationStatus.SameAsSource,
+                preferences = state.preferences.copy(savedTargetTreeUri = null, savedTargetLabel = null),
+                statusMessage = "Target reset to source folder"
+            )
+        }
+    }
+
+    fun toggleRememberDefaultTarget(enabled: Boolean) {
+        preferencesManager.setRememberDefaultTarget(enabled)
+        val activeUri = _uiState.value.activeTargetUri
+        if (enabled && activeUri != null) {
+            val label = repository.resolveReadableTargetLabel(activeUri)
+            preferencesManager.saveTargetLocation(activeUri.toString(), label)
+            _uiState.update {
+                it.copy(
+                    preferences = it.preferences.copy(
+                        rememberDefaultTarget = true,
+                        savedTargetTreeUri = activeUri.toString(),
+                        savedTargetLabel = label
+                    )
+                )
+            }
+        } else if (!enabled) {
+            preferencesManager.saveTargetLocation(null, null)
+            _uiState.update {
+                it.copy(
+                    preferences = it.preferences.copy(
+                        rememberDefaultTarget = false,
+                        savedTargetTreeUri = null,
+                        savedTargetLabel = null
+                    )
+                )
+            }
+        } else {
+            _uiState.update { it.copy(preferences = it.preferences.copy(rememberDefaultTarget = enabled)) }
+        }
+    }
+
     fun applyFolderPreset(baseName: String, startNumber: String, separator: SeparatorOption) {
         _uiState.update { state ->
             val updated = state.copy(
@@ -579,6 +730,12 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
 
     fun continueFromSplit() {
         val state = _uiState.value
+        if (state.targetLocationStatus is TargetLocationStatus.Disconnected) {
+            _uiState.update {
+                it.copy(statusMessage = state.targetLocationStatus.reason)
+            }
+            return
+        }
         when {
             state.renameCount > 0 -> {
                 _uiState.update {
@@ -716,14 +873,32 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         val activeItems = state.selectedVideos.filter { it.splitEnabled || it.renameEnabled || it.metadataEnabled }
         if (activeItems.isEmpty() || state.isProcessing) return
 
+        val hasSplit = activeItems.any { it.splitEnabled }
+        if (hasSplit && state.targetLocationStatus is TargetLocationStatus.Disconnected) {
+            _uiState.update { it.copy(statusMessage = state.targetLocationStatus.reason) }
+            return
+        }
+
         val jobId = UUID.randomUUID().toString()
         val folderTreeUriStr = state.currentFolderUri?.toString().orEmpty()
-        val folderLabel = state.currentFolderLabel
+        val destTreeUriStr = if (hasSplit) {
+            when (val t = state.targetLocationStatus) {
+                is TargetLocationStatus.Connected -> t.uri.toString()
+                else -> folderTreeUriStr
+            }
+        } else {
+            folderTreeUriStr
+        }
+        val folderLabel = when {
+            hasSplit && state.targetLocationStatus is TargetLocationStatus.Connected -> state.targetLocationStatus.label
+            else -> state.currentFolderLabel
+        }
         val splitCfg = state.splitConfig
         val renameCfg = state.renameConfig
         val batchMeta = state.batchMetadata
         val perMetaMap = state.perVideoMetadata
         val perVideoMode = state.perVideoMetadataMode
+        val deepBinaryScrub = state.preferences.deepBinaryScrub
         val existingNames = state.existingFolderNames
 
         _uiState.update {
@@ -733,6 +908,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 totalProcessingCount = activeItems.size,
                 doneProcessingCount = 0,
                 currentActionLabel = "Preparing job checkpoint...",
+                speedEtaLabel = "",
                 isPauseRequested = false,
                 isCancelRequested = false,
                 batchSummary = null,
@@ -790,6 +966,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                 val jobPayload = CheckpointDatabase.JobConfigPayload(
                     jobId = jobId,
                     folderTreeUriString = folderTreeUriStr,
+                    destTreeUriString = destTreeUriStr,
                     folderLabel = folderLabel,
                     status = JobRunStatus.RUNNING,
                     totalCount = checkpointItems.size,
@@ -798,6 +975,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
                     batchMetaJson = CheckpointDatabase.Codecs.encodeMetadata(batchMeta),
                     perVideoMetaJson = CheckpointDatabase.Codecs.encodePerVideoMeta(perMetaMap),
                     perVideoMode = perVideoMode,
+                    deepBinaryScrub = deepBinaryScrub,
                     createdAtMs = now,
                     updatedAtMs = now
                 )
@@ -912,6 +1090,20 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setDeepBinaryScrub(enabled: Boolean) {
+        preferencesManager.setDeepBinaryScrub(enabled)
+        _uiState.update { state ->
+            state.copy(preferences = state.preferences.copy(deepBinaryScrub = enabled))
+        }
+    }
+
+    fun setReduceMotion(enabled: Boolean) {
+        preferencesManager.setReduceMotion(enabled)
+        _uiState.update { state ->
+            state.copy(preferences = state.preferences.copy(reduceMotion = enabled))
+        }
+    }
+
     fun readCrashLog(): String? = CrashLogManager.readLog(appContext)
 
     fun clearCrashLog() {
@@ -920,7 +1112,7 @@ class ClipTagViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun consumeStatusMessage() {
-        _uiState.update { it.copy(statusMessage = null) }
+        _uiState.update { it.copy(statusMessage = null, undoAvailable = false) }
     }
 
     private fun computeSplitPreview(state: ClipTagUiState): SplitPreviewSummary {

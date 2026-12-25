@@ -1,5 +1,7 @@
 package com.forgegrid.cliptag.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,9 +31,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,8 +49,13 @@ import com.forgegrid.cliptag.engine.processor.StorageHelper
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.ClipTagPrimaryButton
 import com.forgegrid.cliptag.ui.components.ClipTagTopBar
+import com.forgegrid.cliptag.ui.components.SwipeActionRowContainer
 import com.forgegrid.cliptag.ui.components.VideoThumbnailBox
+import com.forgegrid.cliptag.ui.motion.ClipTagMotion
+import com.forgegrid.cliptag.ui.motion.LocalReduceMotion
+import com.forgegrid.cliptag.ui.motion.staggeredEntrance
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
+import kotlinx.coroutines.delay
 
 @Composable
 fun QueueScreen(
@@ -55,6 +68,17 @@ fun QueueScreen(
     onClearAll: () -> Unit,
     onInspect: (VideoItem) -> Unit
 ) {
+    var activeMovedId by remember { mutableStateOf<String?>(null) }
+    val animatedKeys = remember { mutableSetOf<String>() }
+    val reduceMotion = LocalReduceMotion.current
+
+    LaunchedEffect(activeMovedId) {
+        if (activeMovedId != null) {
+            delay(280)
+            activeMovedId = null
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -92,7 +116,10 @@ fun QueueScreen(
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    ClipTagCard(cornerRadius = 20.dp) {
+                    ClipTagCard(
+                        cornerRadius = 20.dp,
+                        modifier = Modifier.staggeredEntrance(0, "queue_empty", animatedKeys)
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -126,6 +153,13 @@ fun QueueScreen(
                     }
                 }
             } else {
+                Text(
+                    text = "Swipe right to inspect • Swipe left to remove",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ClipTagTokens.colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                )
+
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
@@ -134,77 +168,110 @@ fun QueueScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(videos, key = { _, it -> it.id }) { index, item ->
-                        ClipTagCard(cornerRadius = 16.dp) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onInspect(item) }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                VideoThumbnailBox(
-                                    uri = item.uri,
-                                    swatchIndex = item.swatchIndex,
-                                    cornerRadius = 10.dp,
-                                    playIconSize = 20.dp,
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.displayName,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${StorageHelper.formatBytes(item.sizeBytes)} • Tap to inspect",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                        val isLifted = activeMovedId == item.id
+                        val scale by animateFloatAsState(
+                            targetValue = if (isLifted && !reduceMotion) 1.03f else 1f,
+                            animationSpec = ClipTagMotion.liftSpring(),
+                            label = "queue_row_lift_scale"
+                        )
+                        val elevation by animateDpAsState(
+                            targetValue = if (isLifted) 8.dp else 0.dp,
+                            label = "queue_row_lift_elevation"
+                        )
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable(enabled = index > 0) { onMoveUp(item.id) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowUp,
-                                            contentDescription = "Move up",
-                                            tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant
-                                            else ClipTagTokens.colors.textMuted.copy(alpha = 0.3f),
-                                            modifier = Modifier.size(20.dp)
+                        SwipeActionRowContainer(
+                            onInspect = { onInspect(item) },
+                            onRemove = { onRemove(item.id) },
+                            modifier = Modifier
+                                .animateItem()
+                                .staggeredEntrance(index, "queue_${item.id}", animatedKeys)
+                        ) {
+                            ClipTagCard(
+                                cornerRadius = 16.dp,
+                                borderColor = if (isLifted) ClipTagTokens.colors.infoPillBg else ClipTagTokens.colors.cardBorder,
+                                elevation = elevation,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onInspect(item) }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    VideoThumbnailBox(
+                                        uri = item.uri,
+                                        swatchIndex = item.swatchIndex,
+                                        cornerRadius = 10.dp,
+                                        playIconSize = 20.dp,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.displayName,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${StorageHelper.formatBytes(item.sizeBytes)} • Tap to inspect",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable(enabled = index < videos.lastIndex) { onMoveDown(item.id) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = "Move down",
-                                            tint = if (index < videos.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant
-                                            else ClipTagTokens.colors.textMuted.copy(alpha = 0.3f),
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    IconButton(onClick = { onRemove(item.id) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Remove ${item.displayName}",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = index > 0) {
+                                                    activeMovedId = item.id
+                                                    onMoveUp(item.id)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = "Move up",
+                                                tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant
+                                                else ClipTagTokens.colors.textMuted.copy(alpha = 0.3f),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = index < videos.lastIndex) {
+                                                    activeMovedId = item.id
+                                                    onMoveDown(item.id)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = "Move down",
+                                                tint = if (index < videos.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant
+                                                else ClipTagTokens.colors.textMuted.copy(alpha = 0.3f),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { onRemove(item.id) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Remove ${item.displayName}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

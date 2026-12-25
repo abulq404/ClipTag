@@ -219,4 +219,93 @@ class ClipTagRepository(private val context: Context) {
             "Folder"
         }
     }
+
+    fun resolveReadableTargetLabel(treeUri: Uri?): String {
+        if (treeUri == null) return "Same as source folder"
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parts = docId.split(":", limit = 2)
+            val volume = parts.firstOrNull().orEmpty()
+            val subPath = parts.getOrNull(1).orEmpty().trim('/')
+            val drivePrefix = when {
+                volume.equals("primary", ignoreCase = true) -> "Internal Storage"
+                volume.isNotBlank() -> "USB / SD Drive"
+                else -> "External Folder"
+            }
+            if (subPath.isBlank()) drivePrefix
+            else "$drivePrefix / ${subPath.replace("/", " / ")}"
+        } catch (_: Exception) {
+            resolveFolderLabel(treeUri)
+        }
+    }
+
+    companion object {
+        fun isRemovableDriveUri(uri: Uri?): Boolean {
+            if (uri == null) return false
+            return try {
+                if (uri.authority != "com.android.externalstorage.documents") return false
+                val docId = if (DocumentsContract.isTreeUri(uri)) {
+                    DocumentsContract.getTreeDocumentId(uri)
+                } else {
+                    DocumentsContract.getDocumentId(uri)
+                }
+                val volume = docId.substringBefore(':', "")
+                volume.isNotBlank() && !volume.equals("primary", ignoreCase = true)
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    fun isRemovableDriveUri(uri: Uri?): Boolean = Companion.isRemovableDriveUri(uri)
+
+    fun validateTargetLocation(savedUriString: String?, savedLabel: String?): TargetLocationStatus {
+        if (savedUriString.isNullOrBlank()) return TargetLocationStatus.SameAsSource
+        val label = savedLabel?.ifBlank { "Saved Folder" } ?: "Saved Folder"
+        val uri = try { Uri.parse(savedUriString) } catch (_: Exception) {
+            return TargetLocationStatus.Disconnected(label, "Saved drive not connected — reconnect or choose another folder")
+        }
+
+        // Check persisted read/write URI permission
+        val hasPerm = try {
+            context.contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isReadPermission && it.isWritePermission
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (!hasPerm) {
+            return TargetLocationStatus.Disconnected(label, "Permission expired — choose the target folder again")
+        }
+
+        // Probe root document accessibility (detects unplugged USB pendrive cleanly without crashing!)
+        val accessible = try {
+            val rootDocId = DocumentsContract.getTreeDocumentId(uri)
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(uri, rootDocId)
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                cursor.moveToFirst()
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+
+        return if (accessible) {
+            TargetLocationStatus.Connected(
+                uri = uri,
+                label = resolveReadableTargetLabel(uri),
+                isRemovableDrive = isRemovableDriveUri(uri)
+            )
+        } else {
+            TargetLocationStatus.Disconnected(
+                label = label,
+                reason = "Saved drive not connected — reconnect or choose another folder"
+            )
+        }
+    }
 }

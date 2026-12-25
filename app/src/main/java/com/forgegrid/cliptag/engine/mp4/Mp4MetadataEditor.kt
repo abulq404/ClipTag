@@ -41,7 +41,8 @@ object Mp4MetadataEditor {
     fun editInPlace(
         channel: FileChannel,
         metadata: VideoMetadataInput,
-        availableBytesProvider: () -> Long
+        availableBytesProvider: () -> Long,
+        deepBinaryScrub: Boolean = false
     ): Mp4EditResult {
         val fileSize = try { channel.size() } catch (_: Exception) {
             return Mp4EditResult.NeedsFallback("Skipped (Unreadable file)")
@@ -79,6 +80,12 @@ object Mp4MetadataEditor {
             return Mp4EditResult.NeedsFallback("Skipped (Insufficient RAM for moov)")
         }
 
+        // Single reusable 64 KB zeroed buffer allocated only if needed
+        var sharedZeroBuf: ByteBuffer? = null
+        fun zeroBuf(): ByteBuffer {
+            return sharedZeroBuf ?: ByteBuffer.allocate(64 * 1024).also { sharedZeroBuf = it }
+        }
+
         // Rebuild moov payload with stripped/updated udta/meta/ilst and optional timestamp reset
         val newMoovBytes = rebuildMoov(oldMoovPayload, metadata)
 
@@ -100,12 +107,12 @@ object Mp4MetadataEditor {
                     return Mp4EditResult.NeedsFallback("Low storage — skipped safely")
                 }
                 if (shouldStripXmp) {
-                    scrubXmpUuidBoxes(channel, topBoxes, ignoreAfterOffset = moovBox.offset)
+                    scrubXmpUuidBoxes(channel, topBoxes, ignoreAfterOffset = moovBox.offset, zeroBuf = zeroBuf())
                 }
                 val newBuf = ByteBuffer.wrap(newMoovBytes)
                 Mp4Atoms.writeFullyAt(channel, newBuf, moovBox.offset)
                 channel.truncate(moovBox.offset + newMoovBytes.size)
-                channel.force(true)
+                channel.force(false)
                 return Mp4EditResult.Success("In-place trailing moov overwrite", delta)
             }
         }
@@ -123,7 +130,7 @@ object Mp4MetadataEditor {
         val remaining = contiguousSpan - newMoovBytes.size
         if (remaining == 0L || remaining >= 8L) {
             if (shouldStripXmp) {
-                scrubXmpUuidBoxes(channel, topBoxes)
+                scrubXmpUuidBoxes(channel, topBoxes, zeroBuf = zeroBuf())
             }
             val writeBuf = ByteBuffer.wrap(newMoovBytes)
             Mp4Atoms.writeFullyAt(channel, writeBuf, moovBox.offset)
@@ -141,10 +148,15 @@ object Mp4MetadataEditor {
                     hdr.put('e'.code.toByte())
                     hdr.flip()
                     Mp4Atoms.writeFullyAt(channel, hdr, moovBox.offset + newMoovBytes.size)
-                    Mp4Atoms.zeroRegion(channel, moovBox.offset + newMoovBytes.size + 8L, remaining - 8L)
+                    Mp4Atoms.zeroRegionReusable(
+                        channel,
+                        moovBox.offset + newMoovBytes.size + 8L,
+                        remaining - 8L,
+                        zeroBuf()
+                    )
                 }
             }
-            channel.force(true)
+            channel.force(false)
             return Mp4EditResult.Success("In-place moov overwrite (0 extra bytes)", 0L)
         }
 
@@ -171,23 +183,38 @@ object Mp4MetadataEditor {
 
         // Scrub trailing XMP uuid boxes before appending new moov
         if (shouldStripXmp) {
-            scrubXmpUuidBoxes(channel, topBoxes)
+            scrubXmpUuidBoxes(channel, topBoxes, zeroBuf = zeroBuf())
         }
 
-        // Step 3a: Append new moov at EOF and fsync BEFORE touching the old moov!
+        // Step 3a: Append new moov at EOF and flush data BEFORE touching the old moov!
         val appendOffset = channel.size()
         Mp4Atoms.writeFullyAt(channel, ByteBuffer.wrap(newMoovBytes), appendOffset)
-        channel.force(true)
+        channel.force(false)
 
-        // Step 3b: Now safely flip old moov box type to 'free' and zero old moov payload bytes
+        // Step 3b: Flip old moov box type to 'free'
         val freeType = ByteBuffer.wrap(
             byteArrayOf('f'.code.toByte(), 'r'.code.toByte(), 'e'.code.toByte(), 'e'.code.toByte())
         )
         Mp4Atoms.writeFullyAt(channel, freeType, moovBox.offset + 4L)
-        Mp4Atoms.zeroRegion(channel, moovBox.payloadOffset, moovBox.payloadSize)
-        channel.force(true)
 
-        return Mp4EditResult.Success("Append-and-Free zero-copy", newMoovBytes.size.toLong())
+        // Step 3c: Fast Metadata Mode zeroes ONLY sensitive sub-boxes; Deep scrub zeroes full dead payload
+        val zb = zeroBuf()
+        if (deepBinaryScrub) {
+            Mp4Atoms.zeroRegionReusable(channel, moovBox.payloadOffset, moovBox.payloadSize, zb)
+        } else {
+            scrubSensitiveRegionsInOldMoov(
+                channel = channel,
+                moovPayloadOffset = moovBox.payloadOffset,
+                oldMoovPayload = oldMoovPayload,
+                zeroBuf = zb
+            )
+        }
+        channel.force(false)
+
+        return Mp4EditResult.Success(
+            strategy = if (deepBinaryScrub) "Append-and-Free (deep scrub)" else "Append-and-Free (fast)",
+            extraBytesAllocated = newMoovBytes.size.toLong()
+        )
     }
 
     /**
@@ -301,10 +328,51 @@ object Mp4MetadataEditor {
         }
     }
 
+    private val SENSITIVE_MOOV_BOXES = setOf(
+        "udta", "meta", "ilst", "\u00A9too", "\u00A9xyz", "\u00A9cmt", "desc", "ldes", "cprt"
+    )
+
+    private fun scrubSensitiveRegionsInOldMoov(
+        channel: FileChannel,
+        moovPayloadOffset: Long,
+        oldMoovPayload: ByteArray,
+        zeroBuf: ByteBuffer
+    ) {
+        val children = Mp4Atoms.parseChildBoxes(oldMoovPayload)
+        for (child in children) {
+            when {
+                child.type in SENSITIVE_MOOV_BOXES || Mp4Atoms.isXmpUuid(child) -> {
+                    Mp4Atoms.zeroRegionReusable(
+                        channel = channel,
+                        offset = moovPayloadOffset + child.payloadOffset,
+                        length = child.payloadSize,
+                        zeroBuf = zeroBuf
+                    )
+                }
+                child.type == "trak" && child.payloadSize > 8L -> {
+                    val trakStart = child.payloadOffset.toInt()
+                    val trakEnd = child.endOffset.toInt().coerceAtMost(oldMoovPayload.size)
+                    val trakChildren = Mp4Atoms.parseChildBoxes(oldMoovPayload, trakStart, trakEnd)
+                    for (tc in trakChildren) {
+                        if (tc.type in SENSITIVE_MOOV_BOXES || Mp4Atoms.isXmpUuid(tc)) {
+                            Mp4Atoms.zeroRegionReusable(
+                                channel = channel,
+                                offset = moovPayloadOffset + tc.payloadOffset,
+                                length = tc.payloadSize,
+                                zeroBuf = zeroBuf
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun scrubXmpUuidBoxes(
         channel: FileChannel,
         topBoxes: List<Mp4Atoms.BoxInfo>,
-        ignoreAfterOffset: Long = Long.MAX_VALUE
+        ignoreAfterOffset: Long = Long.MAX_VALUE,
+        zeroBuf: ByteBuffer
     ) {
         for (box in topBoxes) {
             if (box.offset >= ignoreAfterOffset) continue
@@ -313,7 +381,7 @@ object Mp4MetadataEditor {
                     byteArrayOf('f'.code.toByte(), 'r'.code.toByte(), 'e'.code.toByte(), 'e'.code.toByte())
                 )
                 Mp4Atoms.writeFullyAt(channel, freeType, box.offset + 4L)
-                Mp4Atoms.zeroRegion(channel, box.payloadOffset, box.payloadSize)
+                Mp4Atoms.zeroRegionReusable(channel, box.payloadOffset, box.payloadSize, zeroBuf)
             }
         }
     }
@@ -486,9 +554,13 @@ object Mp4MetadataEditor {
     }
 
     /** Convenience helper for unit testing directly on a local File via RandomAccessFile */
-    fun editFileInPlaceForTest(file: java.io.File, metadata: VideoMetadataInput): Mp4EditResult {
+    fun editFileInPlaceForTest(
+        file: java.io.File,
+        metadata: VideoMetadataInput,
+        deepBinaryScrub: Boolean = false
+    ): Mp4EditResult {
         RandomAccessFile(file, "rw").use { raf ->
-            return editInPlace(raf.channel, metadata) { Long.MAX_VALUE }
+            return editInPlace(raf.channel, metadata, { Long.MAX_VALUE }, deepBinaryScrub = deepBinaryScrub)
         }
     }
 }

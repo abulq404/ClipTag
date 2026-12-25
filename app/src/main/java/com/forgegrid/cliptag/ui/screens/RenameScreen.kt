@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -31,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +53,18 @@ import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.ClipTagLabeledField
 import com.forgegrid.cliptag.ui.components.ClipTagPrimaryButton
 import com.forgegrid.cliptag.ui.components.ClipTagTopBar
+import com.forgegrid.cliptag.ui.motion.MorphPreviewText
+import com.forgegrid.cliptag.ui.motion.staggeredEntrance
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
+
+private enum class RenameFilter(val label: String) {
+    ALL("All"),
+    RENAME("Rename"),
+    CONFLICTS("Conflicts"),
+    NON_MP4("Non-MP4")
+}
+
+private val MP4_FAMILY_EXTS = setOf("mp4", "mov", "m4v", "3gp", "3g2")
 
 @Composable
 fun RenameScreen(
@@ -67,6 +81,34 @@ fun RenameScreen(
     onContinue: () -> Unit
 ) {
     var separatorExpanded by remember { mutableStateOf(false) }
+    var activeFilter by remember { mutableStateOf(RenameFilter.ALL) }
+    val animatedKeys = remember { mutableSetOf<String>() }
+
+    val filterCounts by remember(previewItems) {
+        derivedStateOf {
+            mapOf(
+                RenameFilter.ALL to previewItems.size,
+                RenameFilter.RENAME to previewItems.count { it.originalName != it.targetName },
+                RenameFilter.CONFLICTS to previewItems.count { it.hasCollisionAdjustment },
+                RenameFilter.NON_MP4 to previewItems.count {
+                    it.originalName.substringAfterLast('.', "").lowercase() !in MP4_FAMILY_EXTS
+                }
+            )
+        }
+    }
+
+    val filteredItems by remember(previewItems, activeFilter) {
+        derivedStateOf {
+            when (activeFilter) {
+                RenameFilter.ALL -> previewItems
+                RenameFilter.RENAME -> previewItems.filter { it.originalName != it.targetName }
+                RenameFilter.CONFLICTS -> previewItems.filter { it.hasCollisionAdjustment }
+                RenameFilter.NON_MP4 -> previewItems.filter {
+                    it.originalName.substringAfterLast('.', "").lowercase() !in MP4_FAMILY_EXTS
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -94,7 +136,8 @@ fun RenameScreen(
                         value = config.baseName,
                         onValueChange = onBaseNameChange,
                         placeholder = "ForgeGrid_Video",
-                        testTag = "rename_base_name_input"
+                        testTag = "rename_base_name_input",
+                        modifier = Modifier.staggeredEntrance(0, "rename_base", animatedKeys)
                     )
                 }
 
@@ -105,12 +148,17 @@ fun RenameScreen(
                         onValueChange = onStartNumberChange,
                         placeholder = "001",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        testTag = "rename_start_number_input"
+                        testTag = "rename_start_number_input",
+                        modifier = Modifier.staggeredEntrance(1, "rename_start", animatedKeys)
                     )
                 }
 
                 item {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .staggeredEntrance(2, "rename_sep", animatedKeys)
+                    ) {
                         Text(
                             text = "Separator",
                             style = MaterialTheme.typography.labelMedium,
@@ -175,6 +223,7 @@ fun RenameScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .staggeredEntrance(3, "rename_presets", animatedKeys)
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -195,7 +244,10 @@ fun RenameScreen(
 
                 if (metadataCount > 0) {
                     item {
-                        ClipTagCard(cornerRadius = 16.dp) {
+                        ClipTagCard(
+                            cornerRadius = 16.dp,
+                            modifier = Modifier.staggeredEntrance(4, "rename_sync", animatedKeys)
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -228,51 +280,101 @@ fun RenameScreen(
                 }
 
                 item {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Preview",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                items(previewItems, key = { it.videoId }) { preview ->
-                    ClipTagCard(cornerRadius = 14.dp) {
-                        Column(
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.staggeredEntrance(5, "rename_preview_hdr", animatedKeys)
+                    ) {
+                        Text(
+                            text = "Preview",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            RenameFilter.entries.forEach { filter ->
+                                val count = filterCounts[filter] ?: 0
+                                val selected = activeFilter == filter
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { activeFilter = filter },
+                                    label = {
+                                        Text(
+                                            text = "${filter.label} ($count)",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ClipTagTokens.colors.infoPillBg,
+                                        selectedLabelColor = ClipTagTokens.colors.infoPillText
+                                    ),
+                                    modifier = Modifier.testTag("rename_filter_${filter.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filteredItems.isEmpty()) {
+                    item {
+                        ClipTagCard(cornerRadius = 14.dp) {
                             Text(
-                                text = preview.originalName,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "No videos match the ${activeFilter.label} filter.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.padding(16.dp)
                             )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        }
+                    }
+                } else {
+                    itemsIndexed(filteredItems, key = { _, it -> it.videoId }) { index, preview ->
+                        val targetLabel = if (!preview.folderName.isNullOrBlank()) {
+                            "${preview.folderName} / ${preview.targetName}"
+                        } else {
+                            preview.targetName
+                        }
+                        ClipTagCard(
+                            cornerRadius = 14.dp,
+                            modifier = Modifier
+                                .animateItem()
+                                .staggeredEntrance(6 + index, "rename_item_${preview.videoId}", animatedKeys)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
                                 Text(
-                                    text = if (!preview.folderName.isNullOrBlank()) {
-                                        "${preview.folderName} / ${preview.targetName}"
-                                    } else {
-                                        preview.targetName
-                                    },
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text = preview.originalName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                if (preview.hasCollisionAdjustment) {
-                                    Text(
-                                        text = "Safe suffix",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ClipTagTokens.colors.warning
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    MorphPreviewText(
+                                        text = targetLabel,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        normalColor = MaterialTheme.colorScheme.primary,
+                                        flashColor = ClipTagTokens.colors.amber,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    if (preview.hasCollisionAdjustment) {
+                                        Text(
+                                            text = "Safe suffix",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ClipTagTokens.colors.warning
+                                        )
+                                    }
                                 }
                             }
                         }

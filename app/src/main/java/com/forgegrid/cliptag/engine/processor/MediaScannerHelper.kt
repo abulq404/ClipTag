@@ -51,6 +51,61 @@ object MediaScannerHelper {
         }
     }
 
+    /**
+     * Collects modified URIs and flushes `notifyChange` + `MediaScannerConnection.scanFile`
+     * in batches (every 25 files, on folder switch, and at job end) instead of per file.
+     */
+    class BatchMediaNotifier(
+        private val context: Context,
+        private val batchSize: Int = 25
+    ) {
+        private val pendingUris = ArrayList<Uri>(batchSize + 4)
+        private val pendingPaths = ArrayList<String>(batchSize + 4)
+
+        fun enqueue(uri: Uri, displayName: String? = null) {
+            pendingUris.add(uri)
+            val resolved = resolveDocumentPath(context, uri)
+            if (resolved != null) {
+                pendingPaths.add(resolved)
+            } else if (!displayName.isNullOrBlank()) {
+                val commonDirs = listOf(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                )
+                val match = commonDirs.firstNotNullOfOrNull { dir ->
+                    val candidate = File(dir, displayName)
+                    if (candidate.exists()) candidate.absolutePath else null
+                }
+                if (match != null) pendingPaths.add(match)
+            }
+            if (pendingUris.size >= batchSize) {
+                flush()
+            }
+        }
+
+        fun flush() {
+            if (pendingUris.isEmpty() && pendingPaths.isEmpty()) return
+            val uris = pendingUris.toList()
+            val paths = pendingPaths.distinct().toTypedArray()
+            pendingUris.clear()
+            pendingPaths.clear()
+
+            for (uri in uris) {
+                try {
+                    context.contentResolver.notifyChange(uri, null)
+                } catch (_: Exception) {
+                }
+            }
+            if (paths.isNotEmpty()) {
+                try {
+                    MediaScannerConnection.scanFile(context, paths, null, null)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun resolveDocumentPath(context: Context, uri: Uri): String? {
         return try {
             if (DocumentsContract.isDocumentUri(context, uri) &&

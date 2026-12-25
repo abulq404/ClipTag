@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -35,6 +36,7 @@ import com.forgegrid.cliptag.data.JobHistoryRecord
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.ClipTagTopBar
 import com.forgegrid.cliptag.ui.components.SwatchPlayBadge
+import com.forgegrid.cliptag.ui.motion.staggeredEntrance
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -45,6 +47,8 @@ fun HistoryScreen(
     history: List<JobHistoryRecord>,
     onUndoJob: (JobHistoryRecord) -> Unit
 ) {
+    val animatedKeys = remember { mutableSetOf<String>() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -66,7 +70,10 @@ fun HistoryScreen(
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    ClipTagCard(cornerRadius = 20.dp) {
+                    ClipTagCard(
+                        cornerRadius = 20.dp,
+                        modifier = Modifier.staggeredEntrance(0, "history_empty", animatedKeys)
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -105,7 +112,10 @@ fun HistoryScreen(
                         val dateStr = formatTimestamp(record.timestampMs)
                         val canUndo = index == 0 && !record.undone && record.undoEntries.isNotEmpty()
 
-                        ClipTagCard(cornerRadius = 18.dp) {
+                        ClipTagCard(
+                            cornerRadius = 18.dp,
+                            modifier = Modifier.staggeredEntrance(index, "history_${record.id}", animatedKeys)
+                        ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()

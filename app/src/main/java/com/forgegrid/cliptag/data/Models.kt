@@ -104,7 +104,8 @@ data class SplitConfig(
     val folderBaseName: String = "",
     val folderStartNumberText: String = "01",
     val folderSeparator: SeparatorOption = SeparatorOption.UNDERSCORE,
-    val resetRenamePerFolder: Boolean = true
+    val resetRenamePerFolder: Boolean = true,
+    val reuseExistingFolders: Boolean = true
 )
 
 data class SplitFolderRange(
@@ -250,8 +251,19 @@ data class AppPreferences(
     val defaultSeparator: SeparatorOption = SeparatorOption.UNDERSCORE,
     val defaultPadding: String = "001",
     val defaultStripSourceMetadata: Boolean = true,
-    val fastListMode: Boolean = true
+    val fastListMode: Boolean = true,
+    val deepBinaryScrub: Boolean = false,
+    val rememberDefaultTarget: Boolean = true,
+    val savedTargetTreeUri: String? = null,
+    val savedTargetLabel: String? = null,
+    val reduceMotion: Boolean = false
 )
+
+sealed class TargetLocationStatus {
+    data object SameAsSource : TargetLocationStatus()
+    data class Connected(val uri: Uri, val label: String, val isRemovableDrive: Boolean) : TargetLocationStatus()
+    data class Disconnected(val label: String, val reason: String) : TargetLocationStatus()
+}
 
 data class StorageInfo(
     val availableBytes: Long,

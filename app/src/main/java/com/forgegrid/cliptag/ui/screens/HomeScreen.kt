@@ -1,6 +1,7 @@
 package com.forgegrid.cliptag.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FolderCopy
@@ -29,10 +30,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +47,8 @@ import com.forgegrid.cliptag.data.UnfinishedJobSummary
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.SectionHeader
 import com.forgegrid.cliptag.ui.components.SwatchPlayBadge
+import com.forgegrid.cliptag.ui.motion.rememberVisualBounceScale
+import com.forgegrid.cliptag.ui.motion.staggeredEntrance
 import com.forgegrid.cliptag.ui.theme.ClipTagIndigo
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 
@@ -57,6 +62,11 @@ fun HomeScreen(
     onDismissUnfinishedClick: () -> Unit,
     onViewAllHistoryClick: () -> Unit
 ) {
+    val animatedKeys = remember { mutableSetOf<String>() }
+    val heroCtaInteraction = remember { MutableInteractionSource() }
+    val heroCtaScale = rememberVisualBounceScale(heroCtaInteraction, pressedScale = 0.96f)
+    var staggerIdx = 0
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -71,22 +81,27 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
+                val titleIdx = staggerIdx++
                 Text(
                     text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.headlineLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    modifier = Modifier
+                        .padding(vertical = 4.dp)
+                        .staggeredEntrance(titleIdx, "home_title", animatedKeys)
                 )
             }
 
             // Resume unfinished job card (visible when a paused/killed job checkpoint exists)
             if (unfinishedJob != null) {
                 item {
+                    val resumeIdx = staggerIdx++
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = ClipTagTokens.colors.amber.copy(alpha = 0.16f),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .staggeredEntrance(resumeIdx, "home_resume", animatedKeys)
                             .testTag("home_resume_job_card")
                     ) {
                         Column(
@@ -151,9 +166,11 @@ fun HomeScreen(
 
             // Prominent Indigo Hero Card
             item {
+                val heroIdx = staggerIdx++
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredEntrance(heroIdx, "home_hero", animatedKeys)
                         .clip(RoundedCornerShape(22.dp))
                         .background(ClipTagIndigo)
                         .padding(horizontal = 22.dp, vertical = 22.dp)
@@ -173,6 +190,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(20.dp))
                         Button(
                             onClick = onSelectVideosClick,
+                            interactionSource = heroCtaInteraction,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.White,
@@ -182,6 +200,10 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
+                                .graphicsLayer {
+                                    scaleX = heroCtaScale
+                                    scaleY = heroCtaScale
+                                }
                                 .testTag("home_select_videos_button")
                         ) {
                             Text(
@@ -196,10 +218,13 @@ fun HomeScreen(
 
             // Dedicated quick-launch card for Zero-Copy Auto Folder Split
             item {
+                val splitIdx = staggerIdx++
                 ClipTagCard(
                     cornerRadius = 18.dp,
                     onClick = onSplitFoldersClick,
-                    modifier = Modifier.testTag("home_split_folders_card")
+                    modifier = Modifier
+                        .staggeredEntrance(splitIdx, "home_split", animatedKeys)
+                        .testTag("home_split_folders_card")
                 ) {
                     Row(
                         modifier = Modifier
@@ -239,17 +264,23 @@ fun HomeScreen(
             }
 
             item {
+                val sectionIdx = staggerIdx++
                 Spacer(modifier = Modifier.height(2.dp))
                 SectionHeader(
                     title = stringResource(R.string.recent_jobs),
                     actionText = if (recentJobs.size > 3) "See all" else null,
-                    onAction = if (recentJobs.size > 3) onViewAllHistoryClick else null
+                    onAction = if (recentJobs.size > 3) onViewAllHistoryClick else null,
+                    modifier = Modifier.staggeredEntrance(sectionIdx, "home_recent_header", animatedKeys)
                 )
             }
 
             if (recentJobs.isEmpty()) {
                 item {
-                    ClipTagCard(cornerRadius = 18.dp) {
+                    val emptyIdx = staggerIdx++
+                    ClipTagCard(
+                        cornerRadius = 18.dp,
+                        modifier = Modifier.staggeredEntrance(emptyIdx, "home_empty", animatedKeys)
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -277,11 +308,14 @@ fun HomeScreen(
                     }
                 }
             } else {
-                items(recentJobs.take(5), key = { it.id }) { job ->
+                val baseJobIdx = staggerIdx
+                itemsIndexed(recentJobs.take(5), key = { _, job -> job.id }) { idx, job ->
                     ClipTagCard(
                         cornerRadius = 18.dp,
                         onClick = onViewAllHistoryClick,
-                        modifier = Modifier.testTag("recent_job_card")
+                        modifier = Modifier
+                            .staggeredEntrance(baseJobIdx + idx, "home_job_${job.id}", animatedKeys)
+                            .testTag("recent_job_card")
                     ) {
                         Row(
                             modifier = Modifier

@@ -113,10 +113,15 @@ fun VideoThumbnailBox(
     var bitmap by remember(uri, loadThumbnails) {
         mutableStateOf(if (loadThumbnails) uri?.let { ThumbnailCache.get(it.toString()) } else null)
     }
+    var isDecoding by remember(uri, loadThumbnails) {
+        mutableStateOf(loadThumbnails && uri != null && bitmap == null)
+    }
 
     LaunchedEffect(uri, loadThumbnails) {
         if (loadThumbnails && uri != null && bitmap == null) {
+            isDecoding = true
             bitmap = loadVideoThumbnail(context, uri)
+            isDecoding = false
         }
     }
 
@@ -127,6 +132,14 @@ fun VideoThumbnailBox(
         contentAlignment = Alignment.Center
     ) {
         val loaded = bitmap
+        if (isDecoding && loaded == null) {
+            val shimmer = com.forgegrid.cliptag.ui.motion.rememberSharedShimmerProgress()
+            com.forgegrid.cliptag.ui.motion.ShimmerBox(
+                shimmerProgress = shimmer,
+                cornerRadius = cornerRadius,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         if (loaded != null && loadThumbnails) {
             Image(
                 bitmap = loaded.asImageBitmap(),

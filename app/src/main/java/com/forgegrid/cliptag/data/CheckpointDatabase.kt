@@ -17,7 +17,7 @@ class CheckpointDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "cliptag_checkpoints.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         private const val TABLE_JOBS = "jobs"
         private const val TABLE_ITEMS = "job_items"
@@ -26,6 +26,7 @@ class CheckpointDatabase(context: Context) :
     data class JobConfigPayload(
         val jobId: String,
         val folderTreeUriString: String,
+        val destTreeUriString: String = "",
         val folderLabel: String,
         val status: JobRunStatus,
         val totalCount: Int,
@@ -34,6 +35,7 @@ class CheckpointDatabase(context: Context) :
         val batchMetaJson: String,
         val perVideoMetaJson: String,
         val perVideoMode: Boolean,
+        val deepBinaryScrub: Boolean = false,
         val createdAtMs: Long,
         val updatedAtMs: Long
     )
@@ -68,6 +70,7 @@ class CheckpointDatabase(context: Context) :
             CREATE TABLE $TABLE_JOBS (
                 job_id TEXT PRIMARY KEY,
                 folder_tree_uri TEXT NOT NULL,
+                dest_tree_uri TEXT NOT NULL DEFAULT '',
                 folder_label TEXT NOT NULL,
                 status TEXT NOT NULL,
                 total_count INTEGER NOT NULL,
@@ -76,6 +79,7 @@ class CheckpointDatabase(context: Context) :
                 batch_meta_json TEXT NOT NULL,
                 per_video_meta_json TEXT NOT NULL,
                 per_video_mode INTEGER NOT NULL,
+                deep_binary_scrub INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             )
@@ -113,9 +117,20 @@ class CheckpointDatabase(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_ITEMS")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_JOBS")
-        onCreate(db)
+        if (oldVersion < 2) {
+            try {
+                db.execSQL("ALTER TABLE $TABLE_JOBS ADD COLUMN dest_tree_uri TEXT NOT NULL DEFAULT ''")
+            } catch (_: Exception) {
+            }
+            try {
+                db.execSQL("ALTER TABLE $TABLE_JOBS ADD COLUMN deep_binary_scrub INTEGER NOT NULL DEFAULT 0")
+            } catch (_: Exception) {
+            }
+        } else {
+            db.execSQL("DROP TABLE IF EXISTS $TABLE_ITEMS")
+            db.execSQL("DROP TABLE IF EXISTS $TABLE_JOBS")
+            onCreate(db)
+        }
     }
 
     fun createJob(job: JobConfigPayload, items: List<CheckpointItemRow>) {
@@ -129,6 +144,7 @@ class CheckpointDatabase(context: Context) :
             val jv = ContentValues().apply {
                 put("job_id", job.jobId)
                 put("folder_tree_uri", job.folderTreeUriString)
+                put("dest_tree_uri", job.destTreeUriString)
                 put("folder_label", job.folderLabel)
                 put("status", job.status.name)
                 put("total_count", job.totalCount)
@@ -137,6 +153,7 @@ class CheckpointDatabase(context: Context) :
                 put("batch_meta_json", job.batchMetaJson)
                 put("per_video_meta_json", job.perVideoMetaJson)
                 put("per_video_mode", if (job.perVideoMode) 1 else 0)
+                put("deep_binary_scrub", if (job.deepBinaryScrub) 1 else 0)
                 put("created_at_ms", job.createdAtMs)
                 put("updated_at_ms", job.updatedAtMs)
             }
@@ -238,9 +255,12 @@ class CheckpointDatabase(context: Context) :
             null
         ).use { c ->
             if (!c.moveToFirst()) return null
+            val destIdx = c.getColumnIndex("dest_tree_uri")
+            val scrubIdx = c.getColumnIndex("deep_binary_scrub")
             return JobConfigPayload(
                 jobId = c.getString(c.getColumnIndexOrThrow("job_id")),
                 folderTreeUriString = c.getString(c.getColumnIndexOrThrow("folder_tree_uri")),
+                destTreeUriString = if (destIdx >= 0) c.getString(destIdx).orEmpty() else "",
                 folderLabel = c.getString(c.getColumnIndexOrThrow("folder_label")),
                 status = JobRunStatus.entries.firstOrNull {
                     it.name == c.getString(c.getColumnIndexOrThrow("status"))
@@ -251,6 +271,7 @@ class CheckpointDatabase(context: Context) :
                 batchMetaJson = c.getString(c.getColumnIndexOrThrow("batch_meta_json")),
                 perVideoMetaJson = c.getString(c.getColumnIndexOrThrow("per_video_meta_json")),
                 perVideoMode = c.getInt(c.getColumnIndexOrThrow("per_video_mode")) == 1,
+                deepBinaryScrub = scrubIdx >= 0 && c.getInt(scrubIdx) == 1,
                 createdAtMs = c.getLong(c.getColumnIndexOrThrow("created_at_ms")),
                 updatedAtMs = c.getLong(c.getColumnIndexOrThrow("updated_at_ms"))
             )
@@ -395,6 +416,7 @@ class CheckpointDatabase(context: Context) :
             put("folderStartNumberText", s.folderStartNumberText)
             put("folderSeparator", s.folderSeparator.name)
             put("resetRenamePerFolder", s.resetRenamePerFolder)
+            put("reuseExistingFolders", s.reuseExistingFolders)
         }.toString()
 
         fun decodeSplit(json: String): SplitConfig = try {
@@ -405,7 +427,8 @@ class CheckpointDatabase(context: Context) :
                 folderBaseName = o.optString("folderBaseName"),
                 folderStartNumberText = o.optString("folderStartNumberText", "01"),
                 folderSeparator = SeparatorOption.entries.firstOrNull { it.name == sepName } ?: SeparatorOption.UNDERSCORE,
-                resetRenamePerFolder = o.optBoolean("resetRenamePerFolder", true)
+                resetRenamePerFolder = o.optBoolean("resetRenamePerFolder", true),
+                reuseExistingFolders = o.optBoolean("reuseExistingFolders", true)
             )
         } catch (_: Exception) {
             SplitConfig()

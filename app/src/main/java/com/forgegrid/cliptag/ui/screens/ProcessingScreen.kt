@@ -1,6 +1,7 @@
 package com.forgegrid.cliptag.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -35,6 +36,9 @@ import com.forgegrid.cliptag.ui.components.BottomActionContainer
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.ClipTagSecondaryButton
 import com.forgegrid.cliptag.ui.components.ClipTagTopBar
+import com.forgegrid.cliptag.ui.motion.ClipTagMotion
+import com.forgegrid.cliptag.ui.motion.LocalReduceMotion
+import com.forgegrid.cliptag.ui.motion.RollingCounterText
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 
 @Composable
@@ -44,15 +48,20 @@ fun ProcessingScreen(
     doneCount: Int,
     progressFraction: Float,
     currentActionLabel: String,
+    speedEtaLabel: String = "",
     pauseRequested: Boolean,
     cancelRequested: Boolean,
     onBack: () -> Unit,
     onPause: () -> Unit,
     onCancel: () -> Unit
 ) {
+    val reduceMotion = LocalReduceMotion.current
     val animatedProgress by animateFloatAsState(
         targetValue = progressFraction.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 280),
+        animationSpec = if (reduceMotion) snap() else tween(
+            durationMillis = ClipTagMotion.PROGRESS_RING_MS,
+            easing = ClipTagMotion.EaseOutCubic
+        ),
         label = "ring_progress"
     )
     val percent = (animatedProgress * 100f).toInt()
@@ -99,7 +108,7 @@ fun ProcessingScreen(
                             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                         )
                     }
-                    Text(
+                    RollingCounterText(
                         text = "$percent%",
                         style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold),
                         color = MaterialTheme.colorScheme.onBackground
@@ -107,11 +116,21 @@ fun ProcessingScreen(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
-                Text(
+                RollingCounterText(
                     text = "$doneCount of $totalCount ${if (totalCount == 1) "video" else "videos"} done",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (speedEtaLabel.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = speedEtaLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = when {

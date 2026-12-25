@@ -20,6 +20,8 @@ data class BatchProgressSnapshot(
     val failedCount: Int = 0,
     val currentFileLabel: String = "",
     val currentActionLabel: String = "",
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = -1L,
     val visibleRows: List<ProcessingRow> = emptyList(),
     val summary: BatchSummary? = null,
     val pauseRequested: Boolean = false,
@@ -27,6 +29,25 @@ data class BatchProgressSnapshot(
 ) {
     val progressFraction: Float
         get() = if (totalCount <= 0) 0f else (doneCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+
+    val formattedSpeedEta: String
+        get() {
+            if (speedBytesPerSec <= 0L) return ""
+            val mbPerSec = speedBytesPerSec.toDouble() / (1024.0 * 1024.0)
+            val speedStr = if (mbPerSec >= 10.0) {
+                String.format(java.util.Locale.US, "%.1f MB/s", mbPerSec)
+            } else {
+                String.format(java.util.Locale.US, "%.2f MB/s", mbPerSec)
+            }
+            return if (etaSeconds in 0L..86400L) {
+                val mins = etaSeconds / 60L
+                val secs = etaSeconds % 60L
+                val etaStr = if (mins > 0L) "${mins}m ${secs}s left" else "${secs}s left"
+                "$speedStr • $etaStr"
+            } else {
+                speedStr
+            }
+        }
 }
 
 /**

@@ -34,16 +34,20 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,9 +69,12 @@ import com.forgegrid.cliptag.data.StorageInfo
 import com.forgegrid.cliptag.engine.processor.StorageHelper
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.ClipTagLogoBadge
+import com.forgegrid.cliptag.ui.components.ClipTagPrimaryButton
 import com.forgegrid.cliptag.ui.components.ClipTagTopBar
+import com.forgegrid.cliptag.ui.motion.staggeredEntrance
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     preferences: AppPreferences,
@@ -78,10 +85,13 @@ fun SettingsScreen(
     onDefaultSeparatorChange: (SeparatorOption) -> Unit,
     onDefaultPaddingChange: (String) -> Unit,
     onDefaultStripChange: (Boolean) -> Unit,
+    onDeepBinaryScrubChange: (Boolean) -> Unit,
+    onReduceMotionChange: (Boolean) -> Unit,
     onClearHistory: () -> Unit,
     onReadCrashLog: () -> String?,
     onClearCrashLog: () -> Unit
 ) {
+    val animatedKeys = remember { mutableSetOf<String>() }
     val context = LocalContext.current
     var showAboutDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
@@ -115,7 +125,10 @@ fun SettingsScreen(
             ) {
                 // Storage status card
                 item {
-                    ClipTagCard(cornerRadius = 18.dp) {
+                    ClipTagCard(
+                        cornerRadius = 18.dp,
+                        modifier = Modifier.staggeredEntrance(0, "settings_storage", animatedKeys)
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -156,7 +169,10 @@ fun SettingsScreen(
 
                 // Preferences card
                 item {
-                    ClipTagCard(cornerRadius = 18.dp) {
+                    ClipTagCard(
+                        cornerRadius = 18.dp,
+                        modifier = Modifier.staggeredEntrance(1, "settings_prefs", animatedKeys)
+                    ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             SettingToggleRow(
                                 title = "Dark mode",
@@ -179,6 +195,22 @@ fun SettingsScreen(
                                 subtitle = "Clear old encoder, URL, GPS & XMP tags",
                                 checked = preferences.defaultStripSourceMetadata,
                                 onCheckedChange = onDefaultStripChange
+                            )
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            SettingToggleRow(
+                                title = "Deep binary scrub (slower)",
+                                subtitle = "Zero entire old moov box instead of only sensitive tags",
+                                checked = preferences.deepBinaryScrub,
+                                onCheckedChange = onDeepBinaryScrubChange,
+                                testTag = "settings_deep_scrub_switch"
+                            )
+                            HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
+                            SettingToggleRow(
+                                title = "Reduce motion (instant mode)",
+                                subtitle = "Bypass stagger, shimmer & bounce animations for max speed",
+                                checked = preferences.reduceMotion,
+                                onCheckedChange = onReduceMotionChange,
+                                testTag = "settings_reduce_motion_switch"
                             )
                             HorizontalDivider(color = ClipTagTokens.colors.cardBorder)
                             Box {
@@ -230,7 +262,10 @@ fun SettingsScreen(
 
                 // Background Reliability & Diagnostics card
                 item {
-                    ClipTagCard(cornerRadius = 18.dp) {
+                    ClipTagCard(
+                        cornerRadius = 18.dp,
+                        modifier = Modifier.staggeredEntrance(2, "settings_diag", animatedKeys)
+                    ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
@@ -318,7 +353,10 @@ fun SettingsScreen(
 
                 // Actions card
                 item {
-                    ClipTagCard(cornerRadius = 18.dp) {
+                    ClipTagCard(
+                        cornerRadius = 18.dp,
+                        modifier = Modifier.staggeredEntrance(3, "settings_actions", animatedKeys)
+                    ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
@@ -401,10 +439,26 @@ fun SettingsScreen(
     }
 
     if (showCrashDialog) {
-        AlertDialog(
+        val crashSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { showCrashDialog = false },
-            title = { Text("Diagnostics — Last Crash Log") },
-            text = {
+            sheetState = crashSheetState,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Diagnostics — Last Crash Log",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -417,15 +471,17 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (!crashLogText.isNullOrBlank()) {
                         TextButton(
                             onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("ClipTag Crash Log", crashLogText))
-                            }
+                            },
+                            modifier = Modifier.height(48.dp)
                         ) {
                             Text("Copy Log", fontWeight = FontWeight.Bold)
                         }
@@ -433,66 +489,81 @@ fun SettingsScreen(
                             onClick = {
                                 onClearCrashLog()
                                 crashLogText = null
-                            }
+                            },
+                            modifier = Modifier.height(48.dp)
                         ) {
                             Text("Clear Log", color = ClipTagTokens.colors.error)
                         }
                     }
-                    TextButton(onClick = { showCrashDialog = false }) {
-                        Text("Close")
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = { showCrashDialog = false },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Close", fontWeight = FontWeight.Bold)
                     }
                 }
             }
-        )
+        }
     }
 
     if (showAboutDialog) {
         val brand = stringResource(R.string.about_brand)
         val contactUrl = stringResource(R.string.about_contact)
-        AlertDialog(
+        val aboutSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { showAboutDialog = false },
-            title = {
+            sheetState = aboutSheetState,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ClipTagLogoBadge(size = 42.dp)
+                    ClipTagLogoBadge(size = 48.dp)
                     Column {
                         Text("ClipTag", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "Version 1.1 • Offline",
+                            "Version 1.2 • Offline",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Built by $brand for fast, zero-copy bulk video organizing, renaming, and in-place MP4/MOV/M4V metadata editing.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = "Contact: $contactUrl",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable {
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(contactUrl))
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
-                            }
+                Text(
+                    text = "Built by $brand for fast, zero-copy bulk video organizing, renaming, and in-place MP4/MOV/M4V metadata editing.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Contact: $contactUrl",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(contactUrl))
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
                         }
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAboutDialog = false }) {
-                    Text("Close", fontWeight = FontWeight.Bold)
-                }
+                    }
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                ClipTagPrimaryButton(
+                    text = "Close",
+                    onClick = { showAboutDialog = false },
+                    testTag = "about_close_button"
+                )
             }
-        )
+        }
     }
 }
 

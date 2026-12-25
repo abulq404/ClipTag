@@ -102,6 +102,7 @@ object Mp4Atoms {
         val result = mutableListOf<BoxInfo>()
         var offset = 0L
         val headerBuf = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN)
+        val typeBytes = ByteArray(4)
 
         while (offset >= 0L && offset <= fileSize - 8L && result.size < maxBoxes) {
             headerBuf.clear()
@@ -111,7 +112,6 @@ object Mp4Atoms {
 
             headerBuf.flip()
             val rawSize = headerBuf.int.toLong() and 0xFFFFFFFFL
-            val typeBytes = ByteArray(4)
             headerBuf.get(typeBytes)
             val type = String(typeBytes, StandardCharsets.ISO_8859_1)
 
@@ -168,6 +168,7 @@ object Mp4Atoms {
                 )
             )
             if (boxSize <= 0L) break
+            // Jump directly over payloads (including huge `mdat`) using offset math only
             offset += boxSize
         }
         return result
@@ -314,17 +315,47 @@ object Mp4Atoms {
     fun zeroRegion(channel: FileChannel, offset: Long, length: Long) {
         if (length <= 0L) return
         val chunkSize = 64 * 1024
-        val zeros = ByteArray(minOf(chunkSize.toLong(), length).toInt())
-        val buf = ByteBuffer.wrap(zeros)
+        val zeros = ByteBuffer.allocate(minOf(chunkSize.toLong(), length).toInt())
+        zeroRegionReusable(channel, offset, length, zeros)
+    }
+
+    /**
+     * Zeroes a byte region in place using a single reusable zero-filled ByteBuffer.
+     */
+    fun zeroRegionReusable(channel: FileChannel, offset: Long, length: Long, zeroBuf: ByteBuffer) {
+        if (length <= 0L) return
+        val cap = zeroBuf.capacity()
         var remaining = length
         var pos = offset
         while (remaining > 0L) {
-            val toWrite = minOf(zeros.size.toLong(), remaining).toInt()
-            buf.clear()
-            buf.limit(toWrite)
-            writeFullyAt(channel, buf, pos)
+            val toWrite = minOf(cap.toLong(), remaining).toInt()
+            zeroBuf.position(0)
+            zeroBuf.limit(toWrite)
+            writeFullyAt(channel, zeroBuf, pos)
             pos += toWrite
             remaining -= toWrite
+        }
+    }
+
+    /**
+     * Fast (<1 ms) header-only container integrity check over FileChannel.
+     * Verifies `ftyp`, `mdat`, and `moov` top-level boxes are valid and within file bounds
+     * without invoking MediaMetadataRetriever.
+     */
+    fun verifyContainerIntegrity(channel: FileChannel, expectedMinSize: Long = 16L): Boolean {
+        return try {
+            val fileSize = channel.size()
+            if (fileSize < expectedMinSize || fileSize < 16L) return false
+            if (!hasValidFtypMagic(channel)) return false
+            val boxes = parseTopLevelBoxes(channel)
+            if (boxes.isEmpty()) return false
+            val hasFtyp = boxes.first().type == "ftyp"
+            val hasMoov = boxes.any { it.type == "moov" && it.payloadSize > 0L && it.endOffset <= fileSize }
+            val hasMdat = boxes.any { it.type == "mdat" && it.endOffset <= fileSize }
+            val lastEnd = boxes.last().endOffset
+            hasFtyp && hasMoov && hasMdat && lastEnd == fileSize
+        } catch (_: Exception) {
+            false
         }
     }
 }

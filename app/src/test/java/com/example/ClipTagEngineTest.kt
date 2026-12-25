@@ -180,44 +180,95 @@ class ClipTagEngineTest {
     }
 
     @Test
-    fun `mp4 leading moov growing uses append and free preserving mdat offset`() {
-        val temp = File.createTempFile("cliptag_test_lead_", ".mp4")
+    fun `mp4 leading moov growing uses append and free fast scrub by default and full zero with deep scrub`() {
+        val tempFast = File.createTempFile("cliptag_test_fast_", ".mp4")
+        val tempDeep = File.createTempFile("cliptag_test_deep_", ".mp4")
         try {
             val ftyp = Mp4Atoms.buildBox("ftyp", "isom\u0000\u0000\u0002\u0000isom".toByteArray(StandardCharsets.ISO_8859_1))
             val mvhd = Mp4Atoms.buildBox("mvhd", ByteArray(24) { 0x11 })
-            val moov = Mp4Atoms.buildContainerBox("moov", listOf(mvhd))
+            val secretBytes = "SECRET_CAMERA_TAG_12345".toByteArray(StandardCharsets.UTF_8)
+            val udta = Mp4Atoms.buildBox("udta", secretBytes)
+            val moov = Mp4Atoms.buildContainerBox("moov", listOf(mvhd, udta))
             val mdatPayload = ByteArray(2048) { 0x55 }
             val mdatHeader = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).apply {
                 putInt(0)
                 put("mdat".toByteArray(StandardCharsets.ISO_8859_1))
             }.array()
             val mdatOffsetBefore = (ftyp.size + moov.size).toLong()
+            val initialBytes = ftyp + moov + mdatHeader + mdatPayload
 
-            temp.writeBytes(ftyp + moov + mdatHeader + mdatPayload)
-            val result = Mp4MetadataEditor.editFileInPlaceForTest(
-                temp,
-                VideoMetadataInput(
-                    title = "ForgeGrid FastStart Video",
-                    artist = "ForgeGrid",
-                    album = "ForgeGrid Series 2026",
-                    description = "Zero copy append and free verification payload",
-                    stripSourceMetadata = true
-                )
+            tempFast.writeBytes(initialBytes)
+            tempDeep.writeBytes(initialBytes)
+
+            val meta = VideoMetadataInput(
+                title = "ForgeGrid FastStart Video",
+                artist = "ForgeGrid",
+                album = "ForgeGrid Series 2026",
+                description = "Zero copy append and free verification payload",
+                stripSourceMetadata = true
             )
-            assertTrue("Expected Success, got $result", result is Mp4EditResult.Success)
-            assertTrue((result as Mp4EditResult.Success).strategy.contains("Append-and-Free"))
 
-            RandomAccessFile(temp, "r").use { raf ->
+            // 1. Fast Metadata Mode (default): zeroes sensitive `udta`, leaves `mvhd` bytes untouched
+            val fastResult = Mp4MetadataEditor.editFileInPlaceForTest(tempFast, meta, deepBinaryScrub = false)
+            assertTrue("Expected Success, got $fastResult", fastResult is Mp4EditResult.Success)
+            assertTrue((fastResult as Mp4EditResult.Success).strategy.contains("fast"))
+
+            RandomAccessFile(tempFast, "r").use { raf ->
+                assertTrue(Mp4Atoms.verifyContainerIntegrity(raf.channel))
                 val boxes = Mp4Atoms.parseTopLevelBoxes(raf.channel)
                 assertEquals(listOf("ftyp", "free", "mdat", "moov"), boxes.map { it.type })
                 val mdatAfter = boxes.first { it.type == "mdat" }
                 assertEquals(mdatOffsetBefore, mdatAfter.offset)
                 assertFalse("EOF mdat size must be finalized", mdatAfter.isExtendedToEof)
 
-                val oldMoov = boxes[1]
-                val zeroCheck = ByteBuffer.allocate(oldMoov.payloadSize.toInt())
-                Mp4Atoms.readFullyAt(raf.channel, zeroCheck, oldMoov.payloadOffset)
-                assertTrue(zeroCheck.array().all { it == 0.toByte() })
+                val oldFree = boxes[1]
+                val rawBuf = ByteBuffer.allocate(oldFree.payloadSize.toInt())
+                Mp4Atoms.readFullyAt(raf.channel, rawBuf, oldFree.payloadOffset)
+                val oldText = String(rawBuf.array(), StandardCharsets.ISO_8859_1)
+                assertFalse("Sensitive udta must be zeroed in fast mode", oldText.contains("SECRET_CAMERA_TAG_12345"))
+                assertTrue("Non-sensitive mvhd bytes stay untouched in fast mode", rawBuf.array().any { it == 0x11.toByte() })
+            }
+
+            // 2. Deep binary scrub mode: zeroes entire dead moov payload
+            val deepResult = Mp4MetadataEditor.editFileInPlaceForTest(tempDeep, meta, deepBinaryScrub = true)
+            assertTrue("Expected Success, got $deepResult", deepResult is Mp4EditResult.Success)
+            assertTrue((deepResult as Mp4EditResult.Success).strategy.contains("deep"))
+
+            RandomAccessFile(tempDeep, "r").use { raf ->
+                assertTrue(Mp4Atoms.verifyContainerIntegrity(raf.channel))
+                val boxes = Mp4Atoms.parseTopLevelBoxes(raf.channel)
+                val oldFree = boxes[1]
+                val zeroCheck = ByteBuffer.allocate(oldFree.payloadSize.toInt())
+                Mp4Atoms.readFullyAt(raf.channel, zeroCheck, oldFree.payloadOffset)
+                assertTrue("Entire dead moov must be zeroed in deep scrub mode", zeroCheck.array().all { it == 0.toByte() })
+            }
+        } finally {
+            tempFast.delete()
+            tempDeep.delete()
+        }
+    }
+
+    @Test
+    fun `fat32 4gb limit guard triggers only for removable drives at or above boundary`() {
+        val boundary = com.forgegrid.cliptag.engine.processor.BatchProcessor.FAT32_MAX_FILE_BYTES
+        assertFalse(com.forgegrid.cliptag.engine.processor.BatchProcessor.isFat32Oversize(boundary - 1L, true))
+        assertTrue(com.forgegrid.cliptag.engine.processor.BatchProcessor.isFat32Oversize(boundary, true))
+        assertTrue(com.forgegrid.cliptag.engine.processor.BatchProcessor.isFat32Oversize(boundary + 1024L, true))
+        assertFalse(com.forgegrid.cliptag.engine.processor.BatchProcessor.isFat32Oversize(boundary + 1024L, false))
+    }
+
+    @Test
+    fun `fast integrity check rejects truncated file`() {
+        val temp = File.createTempFile("cliptag_trunc_", ".mp4")
+        try {
+            val ftyp = Mp4Atoms.buildBox("ftyp", "isom\u0000\u0000\u0002\u0000isom".toByteArray(StandardCharsets.ISO_8859_1))
+            val mdatHeader = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).apply {
+                putInt(5000) // declares 5000 bytes but file is truncated!
+                put("mdat".toByteArray(StandardCharsets.ISO_8859_1))
+            }.array()
+            temp.writeBytes(ftyp + mdatHeader + ByteArray(64))
+            RandomAccessFile(temp, "r").use { raf ->
+                assertFalse(Mp4Atoms.verifyContainerIntegrity(raf.channel))
             }
         } finally {
             temp.delete()

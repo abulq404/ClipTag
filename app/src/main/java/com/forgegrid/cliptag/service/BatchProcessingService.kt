@@ -150,27 +150,36 @@ class BatchProcessingService : Service() {
                     checkpointDb = checkpointDb,
                     shouldPause = { pauseRequested.get() },
                     shouldCancel = { cancelRequested.get() },
-                    onProgress = { total, done, moved, folders, renamed, tagged, skipped, failed, file, action, rows ->
-                        BatchJobBus.emit(
-                            BatchProgressSnapshot(
-                                jobId = jobId,
-                                status = JobRunStatus.RUNNING,
-                                totalCount = total,
-                                doneCount = done,
-                                movedCount = moved,
-                                foldersCreatedCount = folders,
-                                renamedCount = renamed,
-                                metadataUpdatedCount = tagged,
-                                skippedCount = skipped,
-                                failedCount = failed,
-                                currentFileLabel = file,
-                                currentActionLabel = action,
-                                visibleRows = rows,
-                                pauseRequested = pauseRequested.get(),
-                                cancelRequested = cancelRequested.get()
-                            )
+                    onProgress = { total, done, moved, folders, renamed, tagged, skipped, failed, file, action, speedBps, etaSec, rows ->
+                        val snap = BatchProgressSnapshot(
+                            jobId = jobId,
+                            status = JobRunStatus.RUNNING,
+                            totalCount = total,
+                            doneCount = done,
+                            movedCount = moved,
+                            foldersCreatedCount = folders,
+                            renamedCount = renamed,
+                            metadataUpdatedCount = tagged,
+                            skippedCount = skipped,
+                            failedCount = failed,
+                            currentFileLabel = file,
+                            currentActionLabel = action,
+                            speedBytesPerSec = speedBps,
+                            etaSeconds = etaSec,
+                            visibleRows = rows,
+                            pauseRequested = pauseRequested.get(),
+                            cancelRequested = cancelRequested.get()
                         )
-                        updateNotification(done, total, action)
+                        BatchJobBus.emit(snap)
+                        val notifTitle = if (snap.formattedSpeedEta.isNotBlank() && total > 0) {
+                            val speedOnly = snap.formattedSpeedEta.substringBefore(" •")
+                            "$speedOnly • $done / $total done"
+                        } else if (total > 0) {
+                            "$done / $total done"
+                        } else {
+                            "ClipTag processing"
+                        }
+                        updateNotification(done, total, action, titleOverride = notifTitle)
                     }
                 )
 
@@ -260,14 +269,14 @@ class BatchProcessingService : Service() {
         }
     }
 
-    private fun updateNotification(done: Int, total: Int, contentText: String) {
+    private fun updateNotification(done: Int, total: Int, contentText: String, titleOverride: String? = null) {
         try {
-            notificationManager.notify(NOTIFICATION_ID, buildNotification(done, total, contentText))
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(done, total, contentText, titleOverride))
         } catch (_: Exception) {
         }
     }
 
-    private fun buildNotification(done: Int, total: Int, actionText: String): Notification {
+    private fun buildNotification(done: Int, total: Int, actionText: String, titleOverride: String? = null): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
@@ -291,7 +300,7 @@ class BatchProcessingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (total > 0) "$done / $total done" else "ClipTag processing"
+        val title = titleOverride ?: if (total > 0) "$done / $total done" else "ClipTag processing"
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)

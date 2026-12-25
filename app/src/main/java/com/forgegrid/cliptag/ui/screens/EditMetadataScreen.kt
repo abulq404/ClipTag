@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +49,7 @@ import com.forgegrid.cliptag.ui.components.ClipTagAmberButton
 import com.forgegrid.cliptag.ui.components.ClipTagCard
 import com.forgegrid.cliptag.ui.components.ClipTagLabeledField
 import com.forgegrid.cliptag.ui.components.ClipTagTopBar
+import com.forgegrid.cliptag.ui.motion.staggeredEntrance
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 
 @Composable
@@ -57,6 +59,7 @@ fun EditMetadataScreen(
     perVideoMode: Boolean,
     activeVideoId: String?,
     metadata: VideoMetadataInput,
+    showDirectUsbTip: Boolean = false,
     onBack: () -> Unit,
     onToggleMode: () -> Unit,
     onSelectVideo: (String) -> Unit,
@@ -64,6 +67,7 @@ fun EditMetadataScreen(
     onApply: () -> Unit
 ) {
     var showMoreDetails by remember { mutableStateOf(false) }
+    val animatedKeys = remember { mutableSetOf<String>() }
 
     Column(
         modifier = Modifier
@@ -94,6 +98,7 @@ fun EditMetadataScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
+                            .staggeredEntrance(0, "meta_banner", animatedKeys)
                             .testTag("metadata_mode_banner")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -109,6 +114,36 @@ fun EditMetadataScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
+                        }
+                    }
+                }
+
+                if (showDirectUsbTip) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ClipTagTokens.colors.warning.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .staggeredEntrance(1, "meta_usb", animatedKeys)
+                                .testTag("metadata_usb_tip_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Usb,
+                                    contentDescription = null,
+                                    tint = ClipTagTokens.colors.warning
+                                )
+                                Text(
+                                    text = "Tip: Tagging directly on USB drives is slower than on phone storage",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = ClipTagTokens.colors.warning
+                                )
+                            }
                         }
                     }
                 }
@@ -156,7 +191,10 @@ fun EditMetadataScreen(
 
                 // Privacy & cleaning switches
                 item {
-                    ClipTagCard(cornerRadius = 16.dp) {
+                    ClipTagCard(
+                        cornerRadius = 16.dp,
+                        modifier = Modifier.staggeredEntrance(2, "meta_switches", animatedKeys)
+                    ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             SwitchRow(
                                 title = "Strip original download & source tags",
@@ -186,7 +224,8 @@ fun EditMetadataScreen(
                         value = metadata.title,
                         onValueChange = { v -> onUpdateMetadata { it.copy(title = v) } },
                         placeholder = "ForgeGrid Showcase",
-                        testTag = "meta_title_input"
+                        testTag = "meta_title_input",
+                        modifier = Modifier.staggeredEntrance(3, "meta_title", animatedKeys)
                     )
                 }
                 item {
@@ -195,7 +234,8 @@ fun EditMetadataScreen(
                         value = metadata.artist,
                         onValueChange = { v -> onUpdateMetadata { it.copy(artist = v) } },
                         placeholder = "ForgeGrid",
-                        testTag = "meta_artist_input"
+                        testTag = "meta_artist_input",
+                        modifier = Modifier.staggeredEntrance(4, "meta_artist", animatedKeys)
                     )
                 }
                 item {
@@ -204,7 +244,8 @@ fun EditMetadataScreen(
                         value = metadata.album,
                         onValueChange = { v -> onUpdateMetadata { it.copy(album = v) } },
                         placeholder = "ForgeGrid Series 2026",
-                        testTag = "meta_album_input"
+                        testTag = "meta_album_input",
+                        modifier = Modifier.staggeredEntrance(5, "meta_album", animatedKeys)
                     )
                 }
                 item {
@@ -213,7 +254,8 @@ fun EditMetadataScreen(
                         value = metadata.genre,
                         onValueChange = { v -> onUpdateMetadata { it.copy(genre = v) } },
                         placeholder = "Education",
-                        testTag = "meta_genre_input"
+                        testTag = "meta_genre_input",
+                        modifier = Modifier.staggeredEntrance(6, "meta_genre", animatedKeys)
                     )
                 }
                 item {
@@ -222,7 +264,8 @@ fun EditMetadataScreen(
                         value = metadata.date,
                         onValueChange = { v -> onUpdateMetadata { it.copy(date = v) } },
                         placeholder = "2026-12-22",
-                        testTag = "meta_date_input"
+                        testTag = "meta_date_input",
+                        modifier = Modifier.staggeredEntrance(7, "meta_date", animatedKeys)
                     )
                 }
                 item {
@@ -231,7 +274,8 @@ fun EditMetadataScreen(
                         value = metadata.comment,
                         onValueChange = { v -> onUpdateMetadata { it.copy(comment = v) } },
                         placeholder = "Edited with ForgeGrid",
-                        testTag = "meta_comment_input"
+                        testTag = "meta_comment_input",
+                        modifier = Modifier.staggeredEntrance(8, "meta_comment", animatedKeys)
                     )
                 }
 

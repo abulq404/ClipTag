@@ -43,13 +43,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.forgegrid.cliptag.ui.motion.rememberVisualBounceScale
+import com.forgegrid.cliptag.ui.motion.springBounceClick
 import com.forgegrid.cliptag.ui.theme.ClipTagTokens
 
 @Composable
@@ -102,8 +104,7 @@ fun ClipTagPrimaryButton(
     testTag: String = "primary_button"
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed && enabled) 0.98f else 1f, label = "btn_scale")
+    val scale = rememberVisualBounceScale(interactionSource, enabled = enabled, pressedScale = 0.965f)
 
     Button(
         onClick = onClick,
@@ -120,7 +121,10 @@ fun ClipTagPrimaryButton(
         modifier = modifier
             .fillMaxWidth()
             .height(54.dp)
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .testTag(testTag)
     ) {
         Text(
@@ -141,8 +145,7 @@ fun ClipTagAmberButton(
     testTag: String = "amber_button"
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed && enabled) 0.98f else 1f, label = "amber_scale")
+    val scale = rememberVisualBounceScale(interactionSource, enabled = enabled, pressedScale = 0.965f)
 
     Button(
         onClick = onClick,
@@ -159,7 +162,10 @@ fun ClipTagAmberButton(
         modifier = modifier
             .fillMaxWidth()
             .height(54.dp)
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .testTag(testTag)
     ) {
         Text(
@@ -180,15 +186,23 @@ fun ClipTagSecondaryButton(
     enabled: Boolean = true,
     testTag: String = "secondary_button"
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberVisualBounceScale(interactionSource, enabled = enabled, pressedScale = 0.965f)
+
     Surface(
         onClick = onClick,
         enabled = enabled,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, ClipTagTokens.colors.cardBorder),
         modifier = modifier
             .fillMaxWidth()
             .height(54.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .testTag(testTag)
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -208,6 +222,8 @@ fun ClipTagCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 18.dp,
     onClick: (() -> Unit)? = null,
+    borderColor: Color = ClipTagTokens.colors.cardBorder,
+    elevation: Dp = 0.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
@@ -215,11 +231,12 @@ fun ClipTagCard(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ClipTagTokens.colors.cardBorder),
-        tonalElevation = 0.dp
+        border = BorderStroke(1.dp, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = elevation
     ) {
         val columnModifier = if (onClick != null) {
-            Modifier.clickable(onClick = onClick)
+            Modifier.springBounceClick(pressedScale = 0.975f, onClick = onClick)
         } else {
             Modifier
         }
@@ -245,7 +262,7 @@ fun ClipTagCheckbox(
             .minimumInteractiveComponentSize()
             .size(48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onCheckedChange),
+            .springBounceClick(pressedScale = 0.88f, onClick = onCheckedChange),
         contentAlignment = Alignment.Center
     ) {
         val bg = when {
